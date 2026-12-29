@@ -54,7 +54,7 @@ resume = ["--continue"]                 # how it continues the last conversation
 ## Security
 
 - The program listens on this machine only. The address contains a key; whoever has it controls the agent.
-- What the agent shows runs in a locked frame: it cannot reach the network, the page or your files.
+- What the agent shows runs in a locked frame: it cannot reach the page or your files, and cannot load or send anything by HTTP or WebSocket. One gap is known: WebRTC, which browsers do not let a page forbid.
 - The agent itself is not locked in. It can do what you can do, within its own permissions.
 
 ## Test
