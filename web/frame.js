@@ -1,0 +1,272 @@
+'use strict'
+// Runs in the locked frame. Draws items and tells what is visible and selected.
+
+const box = document.getElementById('item')
+let current = null
+let round = 0
+let problems = []
+let inner = null // what the page of an HTML item says about itself
+
+const make = (name, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(name), props)
+  node.append(...children)
+  return node
+}
+const utf8 = bytes => new TextDecoder().decode(bytes)
+
+let pdf = null
+const loadPdf = () => pdf ??= (async () => {
+  const load = id => {
+    const url = URL.createObjectURL(new Blob([document.getElementById(id).textContent], { type: 'text/javascript' }))
+    return import(url).finally(() => URL.revokeObjectURL(url))
+  }
+  globalThis.pdfjsWorker = await load('pdf-worker')
+  return load('pdf')
+})()
+
+mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' })
+let diagrams = 0
+
+const drawers = {
+  async md(into, bytes, part, files) {
+    into.innerHTML = marked.parse(utf8(bytes))
+    for (const code of into.querySelectorAll('pre > code')) {
+      const kind = { 'language-mermaid': 'mermaid', 'language-diff': 'diff' }[code.className]
+      if (!kind) continue
+      const place = make('div')
+      code.parentNode.replaceWith(place)
+      await draw(place, { kind, name: kind }, new TextEncoder().encode(code.textContent), files)
+    }
+    for (const image of into.querySelectorAll('img')) {
+      const src = image.getAttribute('src') ?? ''
+      let name = src
+      try { name = decodeURI(src) } catch {}
+      const file = files.get(name) ?? files.get(src)
+      if (file) {
+        const place = make('div')
+        image.replaceWith(place)
+        await draw(place, file.part, file.bytes, files)
+      } else if (!src.startsWith('data:')) {
+        image.replaceWith(make('p', { className: 'problem', textContent: `Not shown: ${name}` }))
+        if (/^\w+:\/\//.test(src)) problems.push(`${name}: nothing is loaded from the network`)
+      }
+    }
+    for (const table of into.querySelectorAll('table')) {
+      const around = make('div', { className: 'scroll' })
+      table.replaceWith(around)
+      around.append(table)
+    }
+  },
+  async mermaid(into, bytes) {
+    const id = `diagram${++diagrams}`
+    try {
+      into.innerHTML = (await mermaid.render(id, utf8(bytes))).svg
+    } finally {
+      document.getElementById(`d${id}`)?.remove()
+    }
+  },
+  diff(into, bytes) {
+    let text = utf8(bytes)
+    if (!text.trim()) throw Error('it is empty')
+    // Without file names the drawer shows nothing at all.
+    if (!/^(\+\+\+ |diff --git )/m.test(text)) {
+      const lines = text.replace(/\n$/, '').split('\n').filter(l => !l.startsWith('\\'))
+      const body = lines.filter(l => !l.startsWith('@@'))
+      const hunk = lines.some(l => l.startsWith('@@ -')) ? '' :
+        `@@ -1,${body.filter(l => !l.startsWith('+')).length} +1,${body.filter(l => !l.startsWith('-')).length} @@\n`
+      text = `--- a/change\n+++ b/change\n${hunk}${lines.join('\n')}\n`
+    }
+    into.innerHTML = Diff2Html.html(text, { drawFileList: false, outputFormat: 'line-by-line' })
+    if (!into.querySelector('.d2h-ins, .d2h-del, .d2h-file-wrapper')) throw Error('no change was found in it')
+  },
+  async pdf(into, bytes) {
+    const lib = await loadPdf()
+    const doc = await lib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise
+    if (doc.numPages > 50) problems.push(`the PDF has ${doc.numPages} pages, the first 50 are shown`)
+    for (let n = 1; n <= Math.min(50, doc.numPages); n++) {
+      const page = await doc.getPage(n)
+      const width = (into.clientWidth || 600) * Math.min(2, devicePixelRatio || 1)
+      const viewport = page.getViewport({ scale: width / page.getViewport({ scale: 1 }).width })
+      const canvas = make('canvas', { width: viewport.width, height: viewport.height })
+      into.append(canvas)
+      await page.render({ canvas, canvasContext: canvas.getContext('2d'), viewport }).promise
+      const text = (await page.getTextContent()).items.map(i => i.str).join(' ')
+      canvas.setAttribute('role', 'img')
+      canvas.setAttribute('aria-label', `Page ${n}: ${text}`)
+    }
+  },
+  csv(into, bytes) {
+    const rows = parseCsv(utf8(bytes))
+    const table = make('table')
+    for (const [n, row] of rows.slice(0, 1001).entries()) {
+      table.append(make('tr', {}, ...row.map(text => make(n ? 'td' : 'th', { textContent: text }))))
+    }
+    into.append(make('div', { className: 'scroll' }, table))
+    if (rows.length > 1001) {
+      into.prepend(make('p', { textContent: `The first 1000 of ${rows.length - 1} rows.` }))
+    }
+  },
+  async image(into, bytes, part) {
+    const url = URL.createObjectURL(new Blob([bytes], { type: part.mime }))
+    const image = make('img', { src: url, alt: part.name })
+    into.append(image)
+    try {
+      await image.decode()
+    } catch {
+      throw Error('it is not a picture that the browser knows')
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  },
+  html(into, bytes) {
+    const text = utf8(bytes)
+    const frame = make('iframe', { title: 'Page' })
+    frame.sandbox = 'allow-scripts'
+    // This file stands in a page itself, hence the backslash. After the doctype, so that the page keeps its mode.
+    const start = text.match(/^\s*<!doctype[^>]*>/i)?.[0].length ?? 0
+    frame.srcdoc = `${text.slice(0, start)}<script>(${reporter})()<\/script>${text.slice(start)}`
+    into.append(frame)
+    return new Promise(done => { frame.onload = done; setTimeout(done, 5000) })
+  },
+  text(into, bytes) {
+    into.append(make('pre', { textContent: utf8(bytes) }))
+  },
+}
+
+function parseCsv(text) {
+  const rows = [[]]
+  const cell = /("(?:[^"]|"")*"|[^,\r\n]*)(,|\r?\n|$)/g
+  for (let m; (m = cell.exec(text));) {
+    const [, value, end] = m
+    rows.at(-1).push(value.startsWith('"') ? value.slice(1, -1).replaceAll('""', '"') : value)
+    if (cell.lastIndex >= text.length) {
+      if (end === ',') rows.at(-1).push('')
+      break
+    }
+    if (end !== ',') rows.push([])
+    if (!m[0]) cell.lastIndex++
+  }
+  return rows.filter(r => r.length > 1 || r[0])
+}
+
+async function draw(into, part, bytes, files) {
+  try {
+    await drawers[part.kind](into, bytes, part, files)
+  } catch (e) {
+    const why = String(e?.message ?? e).split('\n').slice(0, 4).join(' ')
+    problems.push(`${part.name}: ${why}`)
+    into.replaceChildren(make('p', { className: 'problem', textContent: `Could not draw ${part.name}: ${why}` }))
+  }
+}
+
+/** Runs here and in the pages of HTML items, so it may use nothing from outside. */
+function reporter() {
+  const read = () => {
+    const seen = []
+    const all = []
+    const names = 'h1,h2,h3,h4,h5,h6,p,li,td,th,pre,dt,dd,label,button,figcaption,canvas,text,.nodeLabel,.d2h-code-line,.d2h-file-name'
+    const nodes = document.querySelectorAll(names)
+    for (const node of nodes) {
+      if (node.querySelector(names)) continue
+      const text = (node.getAttribute('aria-label') || node.textContent).trim().replace(/[ \t]+/g, ' ')
+      if (!text) continue
+      all.push(text)
+      const r = node.getBoundingClientRect()
+      if (r.height && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth) seen.push(text)
+    }
+    if (!all.length && document.body) {
+      const text = document.body.innerText.trim()
+      all.push(text)
+      seen.push(text)
+    }
+    const chosen = getSelection()
+    const selection = String(chosen ?? '').trim()
+    const from = chosen?.anchorNode
+    const near = selection && (from?.nodeType === 1 ? from : from?.parentElement)
+    const around = near ? (near.closest('tr,.d2h-code-line,li,p,pre,h1,h2,h3') ?? near).textContent.trim().replace(/\s+/g, ' ') : ''
+    return {
+      y: Math.round(scrollY),
+      height: document.documentElement.scrollHeight,
+      visible: seen.join('\n').slice(0, 20000),
+      all: all.join('\n').slice(0, 2000000),
+      selection: selection.slice(0, 20000),
+      around: around.slice(0, 5000),
+    }
+  }
+  let later = 0
+  const changed = () => {
+    clearTimeout(later)
+    later = setTimeout(() => (globalThis.stateChanged ?? (s => parent.postMessage({ inner: s }, '*')))(read()), 120)
+  }
+  addEventListener('scroll', changed, true)
+  addEventListener('resize', changed)
+  addEventListener('load', changed)
+  document.addEventListener('selectionchange', changed)
+  addEventListener('message', e => {
+    if (e.source === parent && e.data === 'report') parent.postMessage({ inner: read() }, '*')
+  })
+  return read
+}
+
+const read = reporter()
+const htmlFrame = () => box.querySelector('iframe')
+
+function tell(own, report = false) {
+  if (!current) return
+  // For an HTML item, its page knows better.
+  const single = current.parts[0].kind === 'html' && inner
+  const state = single ? { ...own, ...inner } : { ...own }
+  if (!single && inner) {
+    state.visible += `\n${inner.visible}`
+    state.all += `\n${inner.all}`
+    if (!state.selection && inner.selection) Object.assign(state, { selection: inner.selection, around: inner.around })
+  }
+  // The whole text can be long; it goes along only when it is asked for.
+  if (!report) state.all = ''
+  parent.postMessage({ t: 'state', id: current.id, report, ...state }, '*')
+}
+globalThis.stateChanged = own => tell(own)
+
+let asked = false
+addEventListener('message', async e => {
+  const m = e.data
+  if (e.source !== parent) {
+    if (e.source !== htmlFrame()?.contentWindow || !m?.inner) return
+    const s = m.inner
+    inner = {
+      y: Math.max(0, s.y | 0), height: Math.max(0, s.height | 0),
+      visible: String(s.visible), all: String(s.all), selection: String(s.selection), around: String(s.around),
+    }
+    tell(read(), asked)
+    asked = false
+    return
+  }
+  if (m.t === 'report') {
+    const frame = htmlFrame()
+    if (!frame) return tell(read(), true)
+    asked = true
+    frame.contentWindow.postMessage('report', '*')
+    // A page may have stopped our script.
+    setTimeout(() => { if (asked) { asked = false; tell(read(), true) } }, 800)
+    return
+  }
+  if (m.t !== 'item') return
+  const mine = ++round
+  current = m.head
+  problems = []
+  inner = null
+  const files = new Map()
+  let at = 0
+  const parts = m.head.parts.map(part => ({ part, bytes: m.body.subarray(at, at += part.len) }))
+  for (const p of parts.slice(1)) files.set(p.part.name, p)
+  const fresh = make('div')
+  box.className = parts[0].part.kind === 'html' ? 'page' : ''
+  box.replaceChildren(fresh)
+  scrollTo(0, 0)
+  const found = problems
+  await draw(fresh, parts[0].part, parts[0].bytes, files)
+  if (mine !== round) return
+  parent.postMessage({ t: 'drawn', id: m.head.id, problems: found }, '*')
+  tell(read())
+})
+parent.postMessage({ t: 'ready' }, '*')

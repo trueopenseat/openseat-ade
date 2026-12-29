@@ -1,0 +1,105 @@
+'use strict'
+// Starts the program with the stand-in agent and drives the page.
+const { spawn } = require('node:child_process')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { chromium } = require('playwright')
+
+const program = process.env.ADE ?? path.join(__dirname, '../../target/debug/openseat-ade')
+const agent = path.join(__dirname, 'agent.py')
+
+const config = `
+[agent.paste]
+command = ["python3", "${agent}", "paste"]
+intro = ["--intro", "{intro}"]
+resume = ["--resumed"]
+[agent.plain]
+command = ["python3", "${agent}", "plain"]
+[agent.ask]
+command = ["python3", "${agent}", "ask"]
+intro = ["--intro", "{intro}"]
+[agent.missing]
+command = ["no-such-agent"]
+`
+
+let browser
+const sessions = []
+
+async function start({ agent = 'paste', width = 1280, height = 800, touch = false, args } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ade-test-home-'))
+  const work = path.join(home, 'work')
+  fs.mkdirSync(work)
+  fs.writeFileSync(path.join(home, 'config.toml'), config)
+  const child = spawn(program, args ?? [work, '--agent', agent, '--config', path.join(home, 'config.toml')], {
+    env: { ...process.env, HOME: home, XDG_STATE_HOME: '', XDG_CONFIG_HOME: '' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  const s = { child, home, work }
+  sessions.push(s)
+  s.url = await new Promise((done, fail) => {
+    child.stdout.on('data', d => done(String(d).match(/http\S+/)[0]))
+    child.on('exit', () => fail(Error('the program ended')))
+  })
+  browser ??= chromium.launch()
+  s.context = await (await browser).newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, acceptDownloads: true })
+  s.outside = []
+  s.context.on('request', r => { if (!/^(http|ws):\/\/127\.0\.0\.1:|^(blob|data|about):/.test(r.url())) s.outside.push(r.url()) })
+  s.open = async () => {
+    const page = await s.context.newPage()
+    page.on('pageerror', e => s.outside.push(`error in the page: ${e}`))
+    await page.goto(s.url)
+    return page
+  }
+  s.page = await s.open()
+  s.file = (name, data) => fs.writeFileSync(path.join(work, name), data)
+  s.screen = (page = s.page) => page.evaluate(() => {
+    const b = terminal.buffer.active
+    // Lines that were wrapped belong together.
+    let text = ''
+    for (let y = 0; y < b.length; y++) {
+      const line = b.getLine(y)
+      text += (line.isWrapped || !y ? '' : '\n') + line.translateToString(!b.getLine(y + 1)?.isWrapped)
+    }
+    return text
+  })
+  s.sees = async (what, page = s.page) => {
+    for (let i = 0; i < 100; i++) {
+      const text = await s.screen(page)
+      if (typeof what === 'string' ? text.includes(what) : what.test(text)) return text
+      await page.waitForTimeout(100)
+    }
+    throw Error(`the terminal does not show ${what}:\n${await s.screen(page)}`)
+  }
+  s.say = async text => {
+    await s.page.fill('#text', text)
+    if (touch) await s.page.click('#send')
+    else await s.page.press('#text', 'Enter')
+  }
+  let runs = 0
+  /** Lets the agent run a command and returns what it printed. */
+  s.agent = async command => {
+    const mark = `run${++runs}`
+    await s.say(`!${command}; echo ${mark}-$?`)
+    const text = await s.sees(new RegExp(`^${mark}-\\d+$`, 'm'))
+    const at = text.lastIndexOf(`echo ${mark}-$?`)
+    const [, out, code] = text.slice(at).match(new RegExp(`\\$\\?\\n([^]*?)${mark}-(\\d+)`))
+    return { out, code: +code }
+  }
+  s.item = () => s.page.frameLocator('#frame')
+  return s
+}
+
+async function stop() {
+  await (await browser)?.close()
+  for (const s of sessions) {
+    if (s.child.exitCode === null) {
+      const gone = new Promise(done => s.child.on('exit', done))
+      s.child.kill('SIGINT')
+      await gone
+    }
+    fs.rmSync(s.home, { recursive: true, force: true })
+  }
+}
+
+module.exports = { start, stop }

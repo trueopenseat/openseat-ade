@@ -6,6 +6,18 @@ license = "Apache-2.0"
 repository = "https://github.com/trueopenseat/openseat-ade"
 publish = false
 
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+getrandom = "0.4"
+inotify = "0.11"
+pty-process = { version = "0.5", features = ["async"] }
+rustix = { version = "1", features = ["process", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time", "fs", "process"] }
+toml = "1"
+
 [lints.rust]
 unsafe_code = "forbid"
 

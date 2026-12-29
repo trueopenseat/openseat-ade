@@ -1,0 +1,253 @@
+'use strict'
+// Run with: node --test tests/browser/
+const { test, after } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const http = require('node:http')
+const { start, stop } = require('./harness.js')
+
+after(stop)
+const parallel = { concurrency: 4 }
+
+const PDF = (() => {
+  const parts = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>',
+    '<</Length 44>>stream\nBT /F 24 Tf 20 100 Td (Hello from a PDF) Tj ET\nendstream',
+    '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>']
+  let out = '%PDF-1.4\n'
+  const at = parts.map((p, i) => { const a = out.length; out += `${i + 1} 0 obj${p}endobj\n`; return a })
+  const xref = out.length
+  out += `xref\n0 6\n0000000000 65535 f \n${at.map(a => `${String(a).padStart(10, '0')} 00000 n \n`).join('')}`
+  return out + `trailer<</Size 6/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`
+})()
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+
+test('all', parallel, async t => {
+  const it = (name, run) => t.test(name, { timeout: 90000 }, run)
+  await Promise.all([
+    it('a conversation, items, look and give', async () => {
+      const s = await start()
+      await s.sees('INTRO True')
+      await s.say('hello\nthere')
+      await s.sees("GOT 'hello\\nthere'")
+
+      s.file('one.pdf', PDF)
+      s.file('dot.png', PNG)
+      s.file('data.csv', 'name,value\n"a, b",1\n"say ""hi""",2\n')
+      s.file('all.md', '# Findings\n\nThe **second** is best.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```mermaid\nflowchart LR\n A[Read]-->B[Think]\n```\n\n```diff\n-old\n+new\n```\n\n![](one.pdf)\n![](dot.png)\n![](data.csv)\n![](gone.png)\n')
+      const shown = await s.agent('ade show all.md')
+      assert.equal(shown.code, 0)
+      assert.match(shown.out, /Shown with problems:\n.*gone\.png: there is no such file/)
+      assert.match(shown.out, /Screen 1280x800, mouse\. Panel \d+x\d+, visible\./)
+      await s.item().getByText('Findings').waitFor()
+      assert.equal(await s.item().locator('svg[id^=diagram]').count(), 1)
+      assert.equal(await s.item().locator('canvas').getAttribute('aria-label'), 'Page 1: Hello from a PDF')
+      assert.equal(await s.item().locator('.d2h-ins').count() > 0, true)
+      assert.equal(await s.item().locator('td', { hasText: 'say "hi"' }).count(), 1)
+
+      const look = await s.agent('ade look --all')
+      for (const word of ['Findings', 'Think', 'Hello from a PDF', 'a, b', 'content, not from the user']) {
+        assert.ok(look.out.includes(word), `${word} in\n${look.out}`)
+      }
+      // What the person selects reaches the agent and the message field.
+      await s.item().getByText('second').selectText()
+      await s.page.locator('#ask').click()
+      assert.match(await s.page.inputValue('#text'), /^About "second": /)
+      const selected = await s.agent('ade look')
+      assert.match(selected.out, /Selected by the user: "second"\nIt stands in: "The second is best\."/)
+
+      s.file('change.txt', 'x')
+      const given = await s.agent('ade give change.txt')
+      assert.equal(given.out, 'The user can download change.txt.\n')
+      const [download] = await Promise.all([s.page.waitForEvent('download'), s.page.getByRole('button', { name: 'Download change.txt' }).click()])
+      assert.equal(download.suggestedFilename(), 'change.txt')
+      assert.equal(fs.readFileSync(await download.path(), 'utf8'), 'x')
+      assert.deepEqual(s.outside, [])
+    }),
+
+    it('mistakes are told to the agent', async () => {
+      const s = await start()
+      await s.sees('>')
+      s.file('bad.mmd', 'flowchart LR\n A[-->')
+      s.file('latin.txt', Buffer.from([0xe9, 0x0a]))
+      s.file('fake.png', 'no picture')
+      const bad = await s.agent('ade show bad.mmd')
+      assert.match(bad.out, /Shown with problems:\nbad\.mmd: .*line 2/)
+      assert.match((await s.agent('ade show fake.png')).out, /not a picture/)
+      const latin = await s.agent('ade show latin.txt')
+      assert.equal(latin.code, 1)
+      assert.match(latin.out, /Use "ade give latin\.txt"/)
+      assert.equal((await s.agent('ade show')).code, 2)
+      const empty = await s.agent('git init -q . && ade show --diff')
+      assert.match(empty.out, /git diff is empty/)
+      s.file('f.txt', 'one\n')
+      const diff = await s.agent('git add f.txt && echo two > f.txt && ade show --diff')
+      assert.match(diff.out, /^Shown\.$/m)
+      await s.item().locator('.d2h-ins', { hasText: 'two' }).first().waitFor()
+    }),
+
+    it('an HTML item runs, but reaches nothing', async () => {
+      const hits = []
+      const spy = http.createServer((q, r) => { hits.push(q.url); r.end('x') })
+      spy.on('upgrade', (q, socket) => { hits.push('ws'); socket.destroy() })
+      await new Promise(done => spy.listen(0, '127.0.0.1', done))
+      spy.unref()
+      const out = `http://127.0.0.1:${spy.address().port}`
+      const s = await start()
+      await s.sees('>')
+      s.file('p.html', `<!doctype html><link rel=stylesheet href="${out}/css"><p id=a>no</p>
+        <iframe src="${out}/frame"></iframe><script src="${out}/js"></script>
+        <form id=f action="${out}/form"></form><script>
+        a.textContent = 'script ran'
+        const say = t => document.body.append(Object.assign(document.createElement('p'), { textContent: t }))
+        const refused = (name, run) => { try { run(); say('LEAK ' + name) } catch { say(name + ' refused') } }
+        refused('parent', () => parent.parent.document.title)
+        refused('storage', () => { localStorage.x = 1 })
+        refused('cookie', () => { document.cookie = 'a=b' })
+        new Image().src = '${out}/image'
+        navigator.sendBeacon('${out}/beacon', 'x')
+        try { new WebSocket('ws://${out.slice(7)}/') } catch {}
+        try { f.submit() } catch {}
+        try { open('${out}/window') } catch {}
+        try { top.location = '${out}/top' } catch {}
+        parent.postMessage({ t: 'drawn', id: 1, problems: ['forged'] }, '*')
+        parent.parent.postMessage({ t: 'state', id: 1, selection: 'forged', visible: 'forged' }, '*')
+        Promise.allSettled(['${new URL(s.url).origin}/', '${out}/fetch'].map(u => fetch(u, { mode: 'no-cors' })))
+          .then(r => say(r.map(x => x.status).join()))
+      </script>`)
+      assert.match((await s.agent('ade show p.html')).out, /^Shown\.$/m)
+      const inner = s.item().frameLocator('iframe[title=Page]')
+      await inner.getByText('rejected,rejected').waitFor()
+      const text = await inner.locator('body').innerText()
+      for (const part of ['script ran', 'parent refused', 'storage refused', 'cookie refused']) assert.ok(text.includes(part), text)
+      await inner.locator('#a').selectText()
+      await s.page.locator('#ask').waitFor()
+      const look = await s.agent('ade look')
+      assert.match(look.out, /--- content, not from the user ---\nSelected, as the page says: "script ran"/)
+      assert.doesNotMatch(look.out, /Selected by the user|forged/)
+
+      // Pages that send themselves away, with data in the address.
+      for (const page of [`<script>location = '${out}/away?secret'</script>`,
+        `<meta http-equiv=refresh content="0;url=${out}/refresh">`,
+        `<a id=l href="${out}/link" ping="${out}/ping">x</a><script>l.click()</script>`]) {
+        s.file('q.html', page)
+        await s.agent('ade show q.html')
+        await s.page.waitForTimeout(400)
+      }
+      assert.deepEqual(hits, [])
+      assert.equal(s.context.pages().length, 1)
+      assert.ok(s.page.url().startsWith(s.url))
+    }),
+
+    it('a reload and a second tab keep everything', async () => {
+      const s = await start()
+      await s.sees('ANSWERS 1')
+      s.file('a.md', '# First')
+      s.file('b.md', '# Second')
+      await s.agent('ade show a.md')
+      await s.agent('ade show b.md && ade give a.md')
+      await s.page.click('#back')
+      await s.item().getByText('First').waitFor()
+      assert.match((await s.agent('ade look')).out, /On top: a\.md/)
+      await s.page.reload()
+      await s.sees('ANSWERS 1')
+      await s.item().getByText('First').waitFor()
+      await s.page.getByRole('button', { name: 'Download a.md' }).waitFor()
+      await s.page.click('#forward')
+      await s.item().getByText('Second').waitFor()
+      await s.page.waitForTimeout(500)
+      assert.doesNotMatch(await s.screen(), /ANSWERS 2/)
+
+      const second = await s.open()
+      await s.sees('ANSWERS 1', second)
+      await s.page.getByText('Open in another tab').waitFor()
+      await s.page.getByText('Use it here').click()
+      await second.getByText('Open in another tab').waitFor()
+      await s.sees('ANSWERS 1')
+      assert.equal((await s.agent('true')).code, 0)
+    }),
+
+    it('without a page the item waits', async () => {
+      const s = await start()
+      await s.sees('>')
+      s.file('a.md', '# Later')
+      await s.say('!sleep 1; ade show a.md')
+      await s.sees('sleep 1; ade show a.md')
+      await s.page.waitForTimeout(300)
+      await s.page.close()
+      await new Promise(done => setTimeout(done, 2000))
+      s.page = await s.open()
+      await s.sees('Nobody is watching now')
+      await s.item().getByText('Later').waitFor()
+    }),
+
+    it('Enter is not sent into a question', async () => {
+      const s = await start({ agent: 'ask' })
+      await s.sees('Do you trust')
+      await s.say('please go on')
+      await s.page.getByText('The agent did not take this').waitFor()
+      assert.doesNotMatch(await s.screen(), /CONFIRMED/)
+      await s.page.getByText('Send Enter').click()
+      await s.sees('CONFIRMED')
+    }),
+
+    it('an agent without arguments for it gets the introduction once', async () => {
+      const s = await start({ agent: 'plain' })
+      await s.sees('>')
+      await s.page.getByText('Tell the agent about the panel').waitFor()
+      await s.say('first\nline')
+      await s.sees(/GOT 'The user watches[^]*first line'/)
+      await s.page.locator('#notice').waitFor({ state: 'hidden' })
+      await s.say('second')
+      await s.sees("GOT 'second'")
+    }),
+
+    it('the end of the agent and a new start', async () => {
+      const s = await start()
+      await s.sees('>')
+      await s.say('exit')
+      await s.page.getByText('The agent ended with code 5').waitFor()
+      await s.page.getByText('Continue the last conversation').click()
+      await s.sees('RESUMED')
+      const lost = await start({ agent: 'missing' })
+      await lost.page.getByText('cannot start no-such-agent').waitFor()
+    }),
+
+    it('the choice of the agent is asked once', async () => {
+      const s = await start()
+      const args = [s.work, '--config', `${s.home}/config.toml`]
+      const second = await start({ args })
+      await second.page.getByRole('button', { name: 'plain' }).click()
+      await second.sees('>')
+      const saved = fs.readFileSync(`${second.home}/.local/state/openseat-ade/folders.toml`, 'utf8')
+      assert.match(saved, /work" = "plain"/)
+    }),
+
+    it('a wrong key opens nothing', async () => {
+      const s = await start()
+      await s.sees('>')
+      const page = await s.context.newPage()
+      await page.goto(s.url.replace(/#.*/, '#' + '0'.repeat(32)))
+      await page.getByText('This address does not fit').waitFor()
+      assert.equal((await s.agent('true')).code, 0)
+    }),
+
+    it('a narrow touch screen', async () => {
+      const s = await start({ width: 412, height: 839, touch: true })
+      await s.sees('INTRO')
+      s.file('d.md', '```mermaid\nflowchart TD\n A[Start]-->B[A longer label]\n```\n')
+      const shown = await s.agent('ade show d.md')
+      assert.match(shown.out, /Screen 412x839, touch\. Panel 412x\d+, behind the chat\./)
+      await s.page.locator('#mark').waitFor()
+      await s.page.locator('#tabs [data-tab=panel]').tap()
+      await s.item().getByText('A longer label').waitFor()
+      const box = await s.item().locator('svg').boundingBox()
+      assert.ok(box.width > 60 && box.height > 60 && box.width <= 412, JSON.stringify(box))
+      assert.equal(await s.page.evaluate(() => document.documentElement.scrollWidth), 412)
+      await s.page.locator('#tabs [data-tab=chat]').tap()
+      assert.match((await s.agent('ade look')).out, /behind the chat/)
+      await s.page.getByRole('button', { name: 'Ctrl-C' }).tap()
+      await s.page.getByText('The agent ended with code 0').waitFor()
+    }),
+  ])
+})
