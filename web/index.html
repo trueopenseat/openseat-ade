@@ -9,8 +9,14 @@
   <b>OpenSeat ADE</b>
   <span id="folder"></span>
   <span id="agent"></span>
+  <button id="commands" title="Ctrl/Cmd+Shift+P or F1">Commands</button>
   <span id="connection" role="status">Connecting…</span>
 </header>
+<div id="question" role="alert" hidden>
+  <span>The agent wants to see everything that was shown in this folder, <b>also in earlier sessions</b>.</span>
+  <button id="allow">Allow for this session</button>
+  <button id="deny">No</button>
+</div>
 <main id="main" data-tab="chat">
   <section id="chat" aria-label="Agent">
     <div id="notice" role="status" hidden></div>
@@ -37,6 +43,7 @@
       <button id="forward" aria-label="Forward" disabled>›</button>
       <b id="title"></b>
       <button id="ask" hidden>Ask about selection</button>
+      <button id="past" title="Everything that was shown and given">History</button>
     </div>
     <div id="view">
       <p id="empty">What the agent shows appears here.</p>
@@ -49,6 +56,10 @@
   <button data-tab="chat">Chat</button>
   <button data-tab="panel">Panel<span id="mark" hidden> ●<span class="spoken"> new</span></span></button>
 </nav>
+<dialog id="finder" aria-label="Find">
+  <input id="find" type="search" aria-label="Find by name" autocomplete="off">
+  <div id="list"></div>
+</dialog>
 <div id="cover" hidden><div id="card"></div></div>
 <script src="/xterm.js"></script>
 <script src="/app.js"></script>

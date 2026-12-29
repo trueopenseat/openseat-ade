@@ -26,10 +26,10 @@ command = ["no-such-agent"]
 let browser
 const sessions = []
 
-async function start({ agent = 'paste', width = 1280, height = 800, touch = false, args } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ade-test-home-'))
+async function start({ agent = 'paste', width = 1280, height = 800, touch = false, args, home } = {}) {
+  home ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ade-test-home-'))
   const work = path.join(home, 'work')
-  fs.mkdirSync(work)
+  fs.mkdirSync(work, { recursive: true })
   fs.writeFileSync(path.join(home, 'config.toml'), config)
   const child = spawn(program, args ?? [work, '--agent', agent, '--config', path.join(home, 'config.toml')], {
     env: { ...process.env, HOME: home, XDG_STATE_HOME: '', XDG_CONFIG_HOME: '' },
@@ -54,6 +54,8 @@ async function start({ agent = 'paste', width = 1280, height = 800, touch = fals
   s.page = await s.open()
   s.file = (name, data) => fs.writeFileSync(path.join(work, name), data)
   s.screen = (page = s.page) => page.evaluate(() => {
+    // Until the script has run, this name is the element.
+    if (!terminal.buffer) return ''
     const b = terminal.buffer.active
     // Lines that were wrapped belong together.
     let text = ''
@@ -90,16 +92,20 @@ async function start({ agent = 'paste', width = 1280, height = 800, touch = fals
   return s
 }
 
+/** Ends one session as Ctrl-C does. */
+async function end(s) {
+  if (s.child.exitCode !== null) return
+  const gone = new Promise(done => s.child.on('exit', done))
+  s.child.kill('SIGINT')
+  await gone
+}
+
 async function stop() {
   await (await browser)?.close()
   for (const s of sessions) {
-    if (s.child.exitCode === null) {
-      const gone = new Promise(done => s.child.on('exit', done))
-      s.child.kill('SIGINT')
-      await gone
-    }
+    await end(s)
     fs.rmSync(s.home, { recursive: true, force: true })
   }
 }
 
-module.exports = { start, stop }
+module.exports = { start, end, stop }

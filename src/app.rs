@@ -1,20 +1,18 @@
 //! One session: a folder, its agent, and what the page shows.
 
 use crate::config::{self, Agents};
+use crate::history::{History, age};
 use crate::term::{Event, Term, end};
 use crate::wire::{Answer, Kind, Part, Request, What, pack};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::VecDeque;
+
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, oneshot};
 
-/// How many items can be reached with *back*, and how much they may weigh.
-const ITEMS: usize = 50;
-const ITEMS_SIZE: usize = 200 << 20;
 /// How many messages may wait for a slow page before it is dropped. It then
 /// connects again and gets everything anew.
 pub const PAGE_QUEUE: usize = 512;
@@ -50,7 +48,16 @@ pub enum FromPage {
         id: u64,
     },
     Get {
-        id: usize,
+        id: u64,
+    },
+    /// The person opened the list of all that was shown and given.
+    List,
+    Forget {
+        id: u64,
+    },
+    /// Whether the agent may see earlier sessions.
+    Answer {
+        allow: bool,
     },
     Start {
         #[serde(default)]
@@ -86,18 +93,6 @@ pub struct View {
     report: bool,
 }
 
-struct Item {
-    id: u64,
-    title: String,
-    parts: Vec<Part>,
-    body: Vec<u8>,
-}
-
-struct GivenFile {
-    name: String,
-    data: Vec<u8>,
-}
-
 struct Page {
     id: u64,
     to: mpsc::Sender<Vec<u8>>,
@@ -105,7 +100,6 @@ struct Page {
     slow: Arc<Notify>,
 }
 
-#[derive(Default)]
 struct State {
     page: Option<Page>,
     pages: u64,
@@ -123,10 +117,11 @@ struct State {
     trouble: Option<String>,
     intro_due: bool,
 
-    items: VecDeque<Item>,
-    last_id: u64,
+    history: History,
     current: u64,
-    files: Vec<GivenFile>,
+    /// The person's answer to the question about earlier sessions.
+    allowed: Option<bool>,
+    asking: Vec<oneshot::Sender<bool>>,
     drawn: Option<(u64, oneshot::Sender<Vec<String>>)>,
     reports: Vec<oneshot::Sender<()>>,
 }
@@ -144,14 +139,34 @@ impl App {
         agents: Agents,
         agent: Option<String>,
         command: PathBuf,
+        history: &Path,
     ) -> Arc<Self> {
+        let history = History::open(history, &folder);
         Arc::new(App {
             folder,
             agents,
             command,
             state: Mutex::new(State {
+                page: None,
+                pages: 0,
+                screen: None,
+                view: View::default(),
+                size: None,
+                redraw: false,
                 agent,
-                ..State::default()
+                term: None,
+                runs: 0,
+                running: false,
+                started: false,
+                exit: None,
+                trouble: None,
+                intro_due: false,
+                history,
+                current: 0,
+                allowed: None,
+                asking: vec![],
+                drawn: None,
+                reports: vec![],
             }),
         })
     }
@@ -176,6 +191,9 @@ impl App {
         s.tell(json!({"t": "output", "past": true}), &past);
         let current = s.current;
         s.tell_item(current);
+        if s.allowed.is_none() && s.asking.iter().any(|a| !a.is_closed()) {
+            s.tell(json!({"t": "ask"}), &[]);
+        }
         id
     }
 
@@ -257,13 +275,37 @@ impl App {
                 }
             }
             FromPage::Go { id } => {
-                if s.items.iter().any(|i| i.id == id) {
+                if s.history.get(id).is_some_and(|e| !e.give) {
                     s.show(id);
                 }
             }
             FromPage::Get { id } => {
-                if let Some(file) = s.files.get(id) {
-                    s.tell(json!({"t": "file", "name": file.name}), &file.data);
+                let name = s.history.get(id).filter(|e| e.give).map(|e| &e.title);
+                if let (Some(name), Some(data)) = (name, s.history.body(id)) {
+                    s.tell(json!({"t": "file", "name": name}), &data);
+                }
+            }
+            FromPage::List => {
+                s.history.refresh();
+                s.tell_history();
+            }
+            FromPage::Forget { id } => {
+                s.history.remove(id);
+                if s.current == id {
+                    s.current = 0;
+                    s.view = View::default();
+                    s.tell(json!({"t": "empty"}), &[]);
+                } else {
+                    let (back, forward) = s.neighbours(s.current);
+                    s.tell(json!({"t": "near", "back": back, "forward": forward}), &[]);
+                }
+                s.tell_files();
+                s.tell_history();
+            }
+            FromPage::Answer { allow } => {
+                s.allowed = Some(allow);
+                for tell in s.asking.drain(..) {
+                    let _ = tell.send(allow);
                 }
             }
             FromPage::Start { agent, resume } => {
@@ -402,11 +444,110 @@ impl App {
             What::Look { all } => self.look(all).await,
             What::Give { name } => {
                 let mut s = self.state();
-                let text = format!("The user can download {name}.");
-                s.files.push(GivenFile { name, data: body });
+                let name = one_line(&name);
+                let part = Part {
+                    name: name.clone(),
+                    kind: Kind::Text,
+                    mime: String::new(),
+                    len: body.len(),
+                };
+                s.history.add(&name, true, vec![part], body);
                 s.tell_files();
-                Answer::new(0, text)
+                Answer::new(0, format!("The user can download {name}."))
             }
+            What::List { words, all } => match self.may_see(all).await {
+                Ok(()) => self.list(&words, all),
+                Err(no) => no,
+            },
+            What::Open { name, all } => match self.may_see(all).await {
+                Ok(()) => self.open(&name, all).await,
+                Err(no) => no,
+            },
+            What::Read { name, all } => match self.may_see(all).await {
+                Ok(()) => self.read(&name, all),
+                Err(no) => no,
+            },
+        }
+    }
+
+    /// Earlier sessions are seen only after the person has allowed it.
+    async fn may_see(&self, all: bool) -> Result<(), Answer> {
+        if !all {
+            return Ok(());
+        }
+        let wait = {
+            let mut s = self.state();
+            let (tell, wait) = oneshot::channel();
+            if let Some(answer) = s.allowed {
+                let _ = tell.send(answer);
+            } else {
+                s.asking.retain(|a| !a.is_closed());
+                s.asking.push(tell);
+                s.tell(json!({"t": "ask"}), &[]);
+            }
+            wait
+        };
+        let no = |why| Err(Answer::new(1, why));
+        match tokio::time::timeout(Duration::from_secs(30), wait).await {
+            Ok(Ok(true)) => {
+                self.state().history.refresh();
+                Ok(())
+            }
+            Ok(Ok(false)) => {
+                no("the user does not allow you to see earlier sessions. Do not ask again.")
+            }
+            _ => no("the user has not allowed this yet. The page asks them. Try again later."),
+        }
+    }
+
+    fn list(&self, words: &str, all: bool) -> Answer {
+        const MOST: usize = 100;
+        let s = self.state();
+        let found = s.history.find(words, all);
+        if found.is_empty() {
+            return Answer::new(0, format!("Nothing found{}.", scope(all)));
+        }
+        let line = |e: &&crate::history::Entry| {
+            let kind = if e.give { "file" } else { "shown" };
+            let when = if e.own { "" } else { ", earlier session" };
+            format!("{}  {}  ({kind} {}{when})", e.id, e.title, age(e.id))
+        };
+        let mut lines: Vec<String> = found.iter().rev().take(MOST).map(line).collect();
+        if found.len() > MOST {
+            lines.push(format!("The newest {MOST} of {}.", found.len()));
+        }
+        Answer::new(0, lines.join("\n"))
+    }
+
+    async fn open(&self, name: &str, all: bool) -> Answer {
+        let wait = {
+            let mut s = self.state();
+            let Some(entry) = s.history.pick(name, all) else {
+                return missing(name, all);
+            };
+            if entry.give {
+                let title = &entry.title;
+                return Answer::new(
+                    1,
+                    format!("{title} is a file to download, not something shown."),
+                );
+            }
+            let id = entry.id;
+            s.present(id)
+        };
+        self.drawn(wait, vec![]).await
+    }
+
+    fn read(&self, name: &str, all: bool) -> Answer {
+        let s = self.state();
+        let Some(entry) = s.history.pick(name, all) else {
+            return missing(name, all);
+        };
+        let body = s.history.body(entry.id).unwrap_or_default();
+        let first = entry.parts.first().map_or(0, |p| p.len);
+        match std::str::from_utf8(body.get(..first).unwrap_or_default()) {
+            Ok(text) => Answer::new(0, text),
+            Err(_) => Answer::new(1, format!("{} is not text.", entry.title)),
         }
     }
 
@@ -414,7 +555,7 @@ impl App {
         &self,
         title: String,
         parts: Vec<Part>,
-        mut problems: Vec<String>,
+        problems: Vec<String>,
         body: Vec<u8>,
     ) -> Answer {
         let mut left = body.len();
@@ -428,28 +569,18 @@ impl App {
         }
         let wait = {
             let mut s = self.state();
-            s.last_id += 1;
-            let id = s.last_id;
-            s.items.push_back(Item {
-                id,
-                title,
-                parts,
-                body,
-            });
-            while s.items.len() > ITEMS
-                || s.items.len() > 1
-                    && s.items.iter().map(|i| i.body.len()).sum::<usize>() > ITEMS_SIZE
-            {
-                s.items.pop_front();
-            }
-            let (tell, wait) = oneshot::channel();
-            s.drawn = Some((id, tell));
-            s.show(id);
-            if s.page.is_none() {
-                s.drawn = None;
-            }
-            wait
+            let id = s.history.add(&one_line(&title), false, parts, body);
+            s.present(id)
         };
+        self.drawn(wait, problems).await
+    }
+
+    /// Waits until the page has drawn an item, and tells how it went.
+    async fn drawn(
+        &self,
+        wait: oneshot::Receiver<Vec<String>>,
+        mut problems: Vec<String>,
+    ) -> Answer {
         let drawn = tokio::time::timeout(Duration::from_secs(20), wait).await;
         let s = self.state();
         let Some(page) = s.page.as_ref().and(s.screen.as_ref()) else {
@@ -497,7 +628,7 @@ impl App {
             (Some(_), Some(screen)) => screen.line(),
             _ => "Nobody is watching now.".into(),
         }];
-        let Some(item) = s.items.iter().find(|i| i.id == s.current) else {
+        let Some(item) = s.history.get(s.current) else {
             lines.push("The panel is empty.".into());
             return Answer::new(0, lines.join("\n"));
         };
@@ -551,28 +682,48 @@ impl State {
         }
     }
 
+    /// The files of this session, below the panel.
     fn tell_files(&self) {
-        let names: Vec<&str> = self.files.iter().map(|f| f.name.as_str()).collect();
-        self.tell(json!({"t": "files", "names": names}), &[]);
+        let files = self.history.entries().iter().filter(|e| e.give && e.own);
+        let files: Vec<_> = files
+            .map(|e| json!({"id": e.id, "name": e.title}))
+            .collect();
+        self.tell(json!({"t": "files", "files": files}), &[]);
+    }
+
+    fn tell_history(&self) {
+        let list = self.history.entries().iter().rev();
+        let list: Vec<_> = list
+            .map(|e| json!({"id": e.id, "title": e.title, "give": e.give, "own": e.own}))
+            .collect();
+        self.tell(json!({"t": "history", "list": list}), &[]);
+    }
+
+    fn neighbours(&self, id: u64) -> (Option<u64>, Option<u64>) {
+        let shown = || self.history.entries().iter().filter(|e| !e.give);
+        let before = shown().rev().find(|e| e.id < id);
+        let after = shown().find(|e| e.id > id);
+        (before.map(|e| e.id), after.map(|e| e.id))
     }
 
     fn tell_item(&self, id: u64) {
-        let Some(at) = self.items.iter().position(|i| i.id == id) else {
+        let (Some(item), Some(body)) = (self.history.get(id), self.history.body(id)) else {
             return;
         };
-        let item = &self.items[at];
-        let near = |at: Option<usize>| at.and_then(|at| self.items.get(at)).map(|i| i.id);
+        let (back, forward) = self.neighbours(id);
         self.tell(
-            json!({
-                "t": "item",
-                "id": id,
-                "title": item.title,
-                "parts": item.parts,
-                "back": near(at.checked_sub(1)),
-                "forward": near(Some(at + 1)),
-            }),
-            &item.body,
+            json!({"t": "item", "id": id, "title": item.title, "parts": item.parts,
+                "back": back, "forward": forward}),
+            &body,
         );
+    }
+
+    /// Shows an item for the agent, which wants to know when it is drawn.
+    fn present(&mut self, id: u64) -> oneshot::Receiver<Vec<String>> {
+        let (tell, wait) = oneshot::channel();
+        self.drawn = self.page.is_some().then_some((id, tell));
+        self.show(id);
+        wait
     }
 
     fn show(&mut self, id: u64) {
@@ -618,6 +769,22 @@ fn typed(text: &str, paste: bool) -> String {
             c => Some(c),
         })
         .collect()
+}
+
+fn one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
+fn scope(all: bool) -> &'static str {
+    if all {
+        " in this folder"
+    } else {
+        " in this session. With --all you also see earlier ones, if the user allows it"
+    }
+}
+
+fn missing(name: &str, all: bool) -> Answer {
+    Answer::new(1, format!("{name} was not found{}.", scope(all)))
 }
 
 fn short(text: &str, max: usize) -> String {
@@ -668,7 +835,15 @@ mod tests {
     }
 
     fn app() -> Arc<App> {
-        App::new("/".into(), Agents::new(), None, "/tmp/x/ade".into())
+        // Without a disk, so that tests share nothing.
+        let nowhere = Path::new("/proc/no");
+        App::new(
+            "/".into(),
+            Agents::new(),
+            None,
+            "/tmp/x/ade".into(),
+            nowhere,
+        )
     }
 
     fn text(name: &str) -> (Request, Vec<u8>) {
@@ -712,14 +887,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_last_fifty_are_kept() {
-        let app = app();
-        for n in 0..ITEMS + 5 {
-            let (request, body) = text(&n.to_string());
-            app.answer(request, body).await;
+    async fn earlier_sessions_need_a_yes() {
+        let list = || Request {
+            v: 1,
+            what: What::List {
+                words: String::new(),
+                all: true,
+            },
+        };
+        for allow in [true, false] {
+            let app = app();
+            let (to, _from) = mpsc::channel(PAGE_QUEUE);
+            let page = app.attach(to, Arc::default());
+            let asked = tokio::spawn({
+                let app = app.clone();
+                async move { app.answer(list(), vec![]).await.exit }
+            });
+            while app.state().asking.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            assert!(!asked.is_finished());
+            app.hear(page, FromPage::Answer { allow });
+            assert_eq!(asked.await.unwrap(), u8::from(!allow));
+            // The answer stays.
+            assert_eq!(app.answer(list(), vec![]).await.exit, u8::from(!allow));
         }
-        let s = app.state();
-        assert_eq!((s.items.len(), s.items[0].title.as_str()), (ITEMS, "5"));
     }
 
     #[tokio::test]

@@ -69,6 +69,23 @@ pub enum What {
     Give {
         name: String,
     },
+    /// These three see earlier sessions only with `all`, and only if the
+    /// person allows it.
+    List {
+        words: String,
+        #[serde(default)]
+        all: bool,
+    },
+    Open {
+        name: String,
+        #[serde(default)]
+        all: bool,
+    },
+    Read {
+        name: String,
+        #[serde(default)]
+        all: bool,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]

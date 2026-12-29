@@ -15,10 +15,14 @@ ade: talk to the user through the panel beside this chat.
   ade show --diff [ARG]  show \"git diff ARG\"
   ade look [--all]       what the user sees now: screen, visible text, what they selected
   ade give FILE          give the user a file to download
+  ade list [WORDS]       what you showed and gave in this session, by name
+  ade open NAME          show one of these again
+  ade read NAME          print its text, as it was
 
 A .md file can mix parts: ```mermaid and ```diff blocks are drawn, ![](file.pdf) embeds a file.
 .html may use its own scripts but cannot load anything. Put everything into the file.
-Each new item replaces the last; the user can go back.
+Each new item replaces the last; the user can go back and find old ones by name.
+list, open and read take --all for earlier sessions in this folder. The user is asked first.
 Use the panel for what is faster to see than to read, and fit it to the user's screen.
 ";
 
@@ -59,10 +63,27 @@ fn request(args: &[String]) -> Result<Option<(What, Vec<u8>)>, Failure> {
         ["show", ..] => Err(wrong("use \"ade show FILE\" or \"ade show --diff\".")),
         ["look", ..] => Err(wrong("use \"ade look\" or \"ade look --all\".")),
         ["give", ..] => Err(wrong("use \"ade give FILE\", with one file.")),
+        [command @ ("list" | "open" | "read"), ref rest @ ..] => past(command, rest),
         [other, ..] => Err(wrong(&format!(
             "there is no command {other:?}. See \"ade help\"."
         ))),
     }
+}
+
+fn past(command: &str, args: &[&str]) -> Result<Option<(What, Vec<u8>)>, Failure> {
+    let all = args.contains(&"--all");
+    let words: Vec<&str> = args.iter().copied().filter(|a| *a != "--all").collect();
+    if let Some(option) = words.iter().find(|w| w.starts_with("--")) {
+        return Err(wrong(&format!("there is no option {option}.")));
+    }
+    let name = words.join(" ");
+    let what = match command {
+        "list" => What::List { words: name, all },
+        _ if name.is_empty() => return Err(wrong(&format!("use \"ade {command} NAME\"."))),
+        "open" => What::Open { name, all },
+        _ => What::Read { name, all },
+    };
+    Ok(Some((what, vec![])))
 }
 
 fn wrong(text: &str) -> Failure {
@@ -321,6 +342,12 @@ mod tests {
         assert!(request(&args(&["help"])).unwrap().is_none());
         assert_eq!(request(&args(&["dance"])).unwrap_err().0, 2);
         assert_eq!(request(&args(&["show"])).unwrap_err().0, 2);
+        assert_eq!(request(&args(&["open", "--all"])).unwrap_err().0, 2);
+        let list = request(&args(&["list", "a", "--all", "b"]))
+            .unwrap()
+            .unwrap()
+            .0;
+        assert!(matches!(list, What::List { words, all: true } if words == "a b"));
         let (exit, text) = request(&args(&["show", "/no/such.md"])).unwrap_err();
         assert_eq!((exit, text.contains("no such file")), (1, true));
     }

@@ -111,6 +111,10 @@ fn folders_file() -> PathBuf {
     base("XDG_STATE_HOME", ".local/state").join("folders.toml")
 }
 
+pub fn history_dir() -> PathBuf {
+    base("XDG_STATE_HOME", ".local/state").join("history")
+}
+
 fn folders(file: &Path) -> BTreeMap<String, String> {
     std::fs::read_to_string(file)
         .ok()

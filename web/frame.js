@@ -202,6 +202,11 @@ function reporter() {
   addEventListener('resize', changed)
   addEventListener('load', changed)
   document.addEventListener('selectionchange', changed)
+  addEventListener('keydown', e => {
+    if (e.key !== 'F1' && !((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p')) return
+    e.preventDefault()
+    parent.postMessage({ t: 'find' }, '*')
+  }, true)
   addEventListener('message', e => {
     if (e.source === parent && e.data === 'report') parent.postMessage({ inner: read() }, '*')
   })
@@ -231,7 +236,9 @@ let asked = false
 addEventListener('message', async e => {
   const m = e.data
   if (e.source !== parent) {
-    if (e.source !== htmlFrame()?.contentWindow || !m?.inner) return
+    if (e.source !== htmlFrame()?.contentWindow) return
+    if (m?.t === 'find') return parent.postMessage({ t: 'find' }, '*')
+    if (!m?.inner) return
     const s = m.inner
     inner = {
       y: Math.max(0, s.y | 0), height: Math.max(0, s.height | 0),

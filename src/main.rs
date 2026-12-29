@@ -3,6 +3,7 @@
 mod app;
 mod client;
 mod config;
+mod history;
 mod mailbox;
 mod server;
 mod term;
@@ -152,7 +153,13 @@ async fn serve(options: Options) -> Result<(), String> {
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let mailbox =
         mailbox::Mailbox::create().map_err(|e| format!("cannot make a folder in /tmp: {e}"))?;
-    let app = app::App::new(folder, agents, agent, mailbox.command());
+    let app = app::App::new(
+        folder,
+        agents,
+        agent,
+        mailbox.command(),
+        &config::history_dir(),
+    );
     let key = random_hex(16);
     println!("Open http://127.0.0.1:{port}/#{key}");
 

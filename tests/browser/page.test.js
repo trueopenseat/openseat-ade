@@ -4,7 +4,7 @@ const { test, after } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const http = require('node:http')
-const { start, stop } = require('./harness.js')
+const { start, end, stop } = require('./harness.js')
 
 after(stop)
 const parallel = { concurrency: 4 }
@@ -232,6 +232,111 @@ test('all', parallel, async t => {
       assert.equal((await s.agent('true')).code, 0)
     }),
 
+    it('the history is found by name, and earlier sessions need a yes', async () => {
+      const first = await start()
+      await first.sees('>')
+      first.file('old plan.md', '# The old plan')
+      first.file('table.csv', 'a,b')
+      await first.agent("ade show 'old plan.md'")
+      await first.agent('ade give table.csv')
+      await end(first)
+
+      const s = await start({ home: first.home })
+      await s.sees('>')
+      assert.match((await s.agent('ade list')).out, /Nothing found in this session/)
+      s.file('new plan.md', '# The new plan')
+      s.file('other.md', '# Other')
+      await s.agent("ade show 'new plan.md'")
+      await s.agent('ade show other.md')
+
+      // The person finds everything by name.
+      await s.page.click('#past')
+      const names = () => s.page.locator('.entry .name span').allInnerTexts()
+      await s.page.locator('.entry', { hasText: 'old plan' }).waitFor()
+      assert.deepEqual(await names(), ['other.md', 'new plan.md', 'table.csv', 'old plan.md'])
+      await s.page.keyboard.type('PLAN old')
+      assert.deepEqual(await names(), ['old plan.md'])
+      await s.page.keyboard.press('Enter')
+      await s.item().getByText('The old plan').waitFor()
+      await s.page.click('#past')
+      await s.page.keyboard.type('table')
+      const [download] = await Promise.all([s.page.waitForEvent('download'), s.page.keyboard.press('Enter')])
+      assert.equal(fs.readFileSync(await download.path(), 'utf8'), 'a,b')
+
+      // The agent finds only its own, until the person says yes.
+      const own = await s.agent('ade list plan')
+      assert.match(own.out, /^\d+ {2}new plan\.md {2}\(shown just now\)\n$/)
+      assert.equal((await s.agent("ade read 'old plan.md'")).code, 1)
+      assert.equal((await s.agent('ade open new plan')).code, 0)
+      await s.item().getByText('The new plan').waitFor()
+      const asked = s.agent('ade list --all plan')
+      await s.page.locator('#question').waitFor()
+      await s.page.reload()
+      await s.page.locator('#allow').click()
+      assert.match((await asked).out, /new plan\.md[^]*old plan\.md {2}\(shown just now, earlier session\)/)
+      assert.equal((await s.agent("ade read --all 'old plan.md'")).out, '# The old plan\n')
+
+      // Deleted is deleted, also on the disk.
+      await s.page.click('#past')
+      await s.page.getByLabel('Delete old plan.md').click()
+      await s.page.locator('.entry', { hasText: 'old plan' }).waitFor({ state: 'detached' })
+      await s.page.keyboard.press('Escape')
+      assert.equal((await s.agent("ade read --all 'old plan.md'")).code, 1)
+    }),
+
+    it('no is no', async () => {
+      const s = await start()
+      await s.sees('>')
+      const asked = s.agent('ade list --all')
+      await s.page.locator('#deny').click()
+      assert.match((await asked).out, /does not allow/)
+      assert.equal((await s.agent('ade read --all x')).code, 1)
+      assert.equal(await s.page.locator('#question').isVisible(), false)
+    }),
+
+    it('Ctrl+Shift+P finds commands from everywhere', async () => {
+      const s = await start()
+      await s.sees('>')
+      s.file('a.md', '# First')
+      s.file('b.html', '<h1 id=h>Second</h1>')
+      await s.agent('ade show a.md')
+      await s.agent('ade show b.html')
+      const finder = s.page.locator('#finder')
+      const inner = s.item().frameLocator('iframe[title=Page]')
+      for (const [place, keys] of [[s.page.locator('#terminal'), 'Control+Shift+P'], [s.page.locator('#text'), 'Meta+Shift+P'],
+        [s.page.locator('#terminal'), 'F1'], [inner.locator('#h'), 'Control+Shift+P']]) {
+        await place.click()
+        await s.page.keyboard.press(keys)
+        await finder.waitFor()
+        assert.equal(await s.page.locator('.entry .name').first().innerText(), 'Write a message')
+        await s.page.keyboard.press('Escape')
+        await finder.waitFor({ state: 'hidden' })
+      }
+      // Commands and names in one list.
+      await s.page.keyboard.press('Control+Shift+P')
+      await s.page.locator('.entry', { hasText: 'a.md' }).waitFor()
+      await s.page.keyboard.type('back')
+      await s.page.keyboard.press('Enter')
+      await s.item().getByText('First').waitFor()
+      await s.page.keyboard.press('Control+Shift+P')
+      await s.page.keyboard.press('ArrowDown')
+      // The list comes anew, as when the agent shows something just now.
+      await s.page.evaluate(() => listAll())
+      await s.page.keyboard.press('Enter')
+      await s.page.keyboard.type('x')
+      await s.sees('> x')
+      await s.page.keyboard.press('Control+Shift+P')
+      await s.page.keyboard.type('stop')
+      await s.page.keyboard.press('Enter')
+      await s.page.getByText('The agent was stopped').waitFor()
+      // Shown pages cannot open it while the person is elsewhere.
+      await s.page.locator('#text').click()
+      await inner.locator('body').evaluate(() => 0).catch(() => {})
+      await s.page.frames().find(f => f.url().endsWith('/frame')).evaluate(() => parent.postMessage({ t: 'find' }, '*'))
+      await s.page.waitForTimeout(200)
+      assert.equal(await finder.isVisible(), false)
+    }),
+
     it('a narrow touch screen', async () => {
       const s = await start({ width: 412, height: 839, touch: true })
       await s.sees('INTRO')
@@ -246,6 +351,10 @@ test('all', parallel, async t => {
       assert.equal(await s.page.evaluate(() => document.documentElement.scrollWidth), 412)
       await s.page.locator('#tabs [data-tab=chat]').tap()
       assert.match((await s.agent('ade look')).out, /behind the chat/)
+      await s.page.locator('#commands').tap()
+      await s.page.locator('.entry', { hasText: 'd.md' }).locator('.name').tap()
+      await s.item().getByText('A longer label').waitFor()
+      await s.page.locator('#tabs [data-tab=chat]').tap()
       await s.page.getByRole('button', { name: 'Ctrl-C' }).tap()
       await s.page.getByText('The agent ended with code 0').waitFor()
     }),
