@@ -187,8 +187,8 @@ async function stop() {
     await end(s)
     fs.rmSync(s.home, { recursive: true, force: true })
   }
-  // The page loads nothing from elsewhere, whatever was done with it.
-  assert.deepEqual(sessions.flatMap(s => s.outside).filter(u => !u.startsWith('error in the page')), [])
+  // The page loads nothing from elsewhere and does not fail, whatever was done with it.
+  assert.deepEqual(sessions.flatMap(s => s.outside), [])
 }
 
 module.exports = { firefox: kind === 'firefox', start, end, stop }

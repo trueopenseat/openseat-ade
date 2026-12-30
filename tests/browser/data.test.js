@@ -157,7 +157,7 @@ test('data', { concurrency: 3 }, async t => {
         // A page of its own inside has the same limits.
         const frame = src => document.body.append(Object.assign(document.createElement('iframe'), src))
         frame({ src: to('frame') })
-        frame({ srcdoc: '<img src="' + to('inner') + '"><script>fetch("' + to('innerfetch') + '")<\\/script>' })
+        frame({ srcdoc: '<img src="' + to('inner') + '"><script>fetch("' + to('innerfetch') + '").catch(() => {})<\\/script>' })
         document.body.append(Object.assign(document.createElement('form'), { id: 'f', method: 'post', action: to('form') }))
         try { f.submit() } catch {}
         try { open(to('window')) } catch {}

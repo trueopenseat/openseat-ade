@@ -176,7 +176,7 @@ This was tried only with a stand-in, not yet with a real agent.
 ./check
 ```
 
-It runs every check and names the tests it skipped, for example of languages that are not installed. It needs Node.js, Python 3, `openssl` and [Playwright](https://playwright.dev) with Chromium. `ADE_BROWSER=firefox ./check` takes Playwright's Firefox instead. Some tests also need `bwrap`, `strace`, or `curl` and `unshare` with a second account in `/etc/subuid`. The needed Rust version is in `rust-toolchain.toml`.
+It runs every check and names the tests it skipped, for example of languages that are not installed. It needs Node.js, Python 3, `openssl` and [Playwright](https://playwright.dev) with Chromium. `ADE_BROWSER=firefox ./check` takes Playwright's Firefox instead. Some tests also need `bwrap`, `strace`, or `curl`, `setpriv` and `unshare` with a second account in `/etc/subuid`. The needed Rust version is in `rust-toolchain.toml`.
 
 ## Make a release
 

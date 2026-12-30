@@ -15,6 +15,8 @@ const { firefox, start, end, stop } = require('./harness.js')
 after(stop)
 
 const works = (command, ...args) => spawnSync(command, args, { stdio: 'ignore' }).status === 0
+/** Starts curl as another account. */
+const stranger = ['unshare', '--map-auto', '--map-root-user', 'setpriv', '--reuid=1', '--regid=1', '--clear-groups', 'curl']
 const wait = ms => new Promise(done => setTimeout(done, ms))
 
 /** Waits until `look()` gives something. */
@@ -155,12 +157,11 @@ test('rules', { concurrency: 3 }, async t => {
       assert.equal(fs.existsSync(folder), false)
     }),
 
-    it('another account cannot open the socket', !works('unshare', '--map-auto', '--map-root-user', 'true') && 'no second account to try with', async () => {
+    it('another account cannot open the socket', !works(...stranger, '-V') && 'no second account to try with', async () => {
       // Only the socket itself may stand in the way, so not in a private TMPDIR.
-      const s = await start({ studio: true, home: fs.mkdtempSync('/tmp/ade-test-home-') })
+      const s = await start({ studio: true, home: fs.mkdtempSync(path.join(process.env.OPEN_TMP ?? '/tmp', 'ade-test-home-')) })
       fs.chmodSync(s.home, 0o755)
-      const other = () => spawnSync('unshare', ['--map-auto', '--map-root-user', 'setpriv', '--reuid=1', '--regid=1', '--clear-groups',
-        'curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', '--unix-socket', s.socket, 'http://any.example/'], { encoding: 'utf8' })
+      const other = () => spawnSync(stranger[0], [...stranger.slice(1), '-sS', '-o', '/dev/null', '-w', '%{http_code}', '--unix-socket', s.socket, 'http://any.example/'], { encoding: 'utf8' })
       const refused = other()
       assert.equal(refused.stdout, '000')
       assert.notEqual(refused.status, 0)

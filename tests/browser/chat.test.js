@@ -304,6 +304,9 @@ test('a chat', { concurrency: 4 }, async t => {
       await s.talk.locator('.thought').waitFor()
       await s.talk.getByText('This part cannot be shown.').waitFor()
       await s.ready()
+      assert.deepEqual(s.outside, ['error in the page: Error: no list'])
+      // This one was on purpose.
+      s.outside.length = 0
     }),
 
     it('what is left out is said', async chat => {

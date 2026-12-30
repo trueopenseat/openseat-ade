@@ -9,6 +9,9 @@ logs=target/check
 rm -rf $logs
 mkdir -p $logs
 export TMPDIR=$(mktemp -d)
+# For the test in which another account has to reach a folder.
+export OPEN_TMP=$(mktemp -d /tmp/ade-check-XXXXXX)
+chmod 755 "$OPEN_TMP"
 tests=()
 
 # Ends what an interrupted run has started. A program with a console at work
@@ -23,7 +26,7 @@ finish() {
     [ $left = 1 ] || break
     sleep 0.2
   done
-  rm -rf "$TMPDIR"
+  rm -rf "$TMPDIR" "$OPEN_TMP"
 }
 trap finish EXIT
 

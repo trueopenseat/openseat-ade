@@ -112,6 +112,8 @@ test('modules in the page', { concurrency: 2 }, async t => {
       assert.match((await s.agent('ade show a.md')).out, /^Shown\.$/m)
       await s.item().getByText('Still there').waitFor()
       assert.deepEqual(s.outside.map(e => e.match(/broken.*/)[0]), ['broken at the start', 'broken while running'])
+      // These two were on purpose.
+      s.outside.length = 0
     }),
   ])
 })
