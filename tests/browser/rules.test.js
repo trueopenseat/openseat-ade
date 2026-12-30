@@ -156,8 +156,8 @@ test('rules', { concurrency: 3 }, async t => {
     }),
 
     it('another account cannot open the socket', !works('unshare', '--map-auto', '--map-root-user', 'true') && 'no second account to try with', async () => {
-      const s = await start({ studio: true })
-      // Only the socket itself stands in the way.
+      // Only the socket itself may stand in the way, so not in a private TMPDIR.
+      const s = await start({ studio: true, home: fs.mkdtempSync('/tmp/ade-test-home-') })
       fs.chmodSync(s.home, 0o755)
       const other = () => spawnSync('unshare', ['--map-auto', '--map-root-user', 'setpriv', '--reuid=1', '--regid=1', '--clear-groups',
         'curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', '--unix-socket', s.socket, 'http://any.example/'], { encoding: 'utf8' })
