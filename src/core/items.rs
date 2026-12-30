@@ -4,7 +4,7 @@ use super::Core;
 use super::page::Page;
 use crate::history::{Entry, History};
 use crate::module::Running;
-use crate::text::short;
+use crate::text::{one_line, short};
 use crate::wire::{Answer, Kind, Part};
 use serde_json::json;
 use std::path::PathBuf;
@@ -237,7 +237,7 @@ impl Core {
             let mut text =
                 String::from("Nobody is watching now. It will be shown when the user comes back.");
             for p in problems {
-                text += &format!("\nProblem: {p}");
+                text += &format!("\nProblem: {}", one_line(&p));
             }
             return Answer::new(0, text);
         };
@@ -253,7 +253,7 @@ impl Core {
         let mut text = if problems.is_empty() {
             "Shown.".to_string()
         } else {
-            let list = problems.iter().take(10).map(|p| short(p, 400));
+            let list = problems.iter().take(10).map(|p| short(&one_line(p), 400));
             format!(
                 "Shown with problems:\n{}",
                 list.collect::<Vec<_>>().join("\n")

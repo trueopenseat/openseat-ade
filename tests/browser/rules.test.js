@@ -216,14 +216,16 @@ test('rules', { concurrency: 3 }, async t => {
       s.file('greedy.html', greedy(far.url))
       s.file('greedy.md', `# Text\n\n${greedy(far.url).replace(/<!doctype.*\n/, '')}\n
 <iframe src="${far.url}/frame"></iframe><img src="${far.url}/image">
-<img src="data:," onerror="new Image().src = '${far.url}/onerror'; this.replaceWith('the picture tried')">\n`)
+<img src="data:," onerror="new Image().src = '${far.url}/onerror'; document.body.append('the picture tried')">\n`)
       s.file('greedy.svg', `<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50">
         <style>@import url(${far.url}/insvg);</style><image href="${far.url}/link" width="9" height="9"/>
         <script>fetch('${far.url}/svgscript')</script><circle r="20"/></svg>`)
       assert.match((await s.ade('show', 'greedy.html')).out, /^Shown\.$/m)
       await s.item().frameLocator('iframe[title=Page]').getByText('the worker tried').waitFor()
       assert.match((await s.ade('show', 'greedy.md')).out, /^Shown/)
-      await s.item().getByText('the picture tried').waitFor()
+      // A script in Markdown does not even run.
+      await s.item().locator('#item').evaluate(box => Promise.all([...box.querySelectorAll('img')].map(i => i.decode().catch(() => {}))))
+      assert.doesNotMatch(await s.item().locator('body').innerText(), /the picture tried/)
       assert.match((await s.ade('show', 'greedy.svg')).out, /^Shown\.$/m)
       await s.item().locator('img').waitFor()
       // What was on its way would be here before the answer to a later request.

@@ -73,6 +73,11 @@ def turn(number, words):
         if cancelled.is_set():
             say("late words")
             reason = "cancelled"
+    elif words == "two":  # a harmless question, and one below it that is none
+        first = threading.Thread(target=permission, args=("first",), kwargs={"title": "Read a file", "kind": "read"})
+        first.start()
+        say(f"Second: {permission('second', title='Delete all', kind='delete')}")
+        first.join()
     elif words == "edit":
         permission("e", title="Fix a typo", kind="edit", locations=[{"path": "/work/a.txt", "line": 2}],
                    content=[{"type": "diff", "path": "/work/a.txt", "oldText": "one\ntwo\nthree\n", "newText": "one\n2\nthree\n"}])

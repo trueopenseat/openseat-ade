@@ -24,6 +24,8 @@ const MARK_MOST: usize = 1 << 17;
 const KEEP: usize = 4 << 20;
 /// The largest message of a console.
 const MESSAGE: u64 = 64 << 20;
+/// So many connections to its port are heard at once, until one has the key.
+const GUESTS: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -676,25 +678,44 @@ pub async fn listen(
     arriving: Arc<AtomicBool>,
     tell: impl Fn(Message, Vec<u8>),
 ) {
-    while let Ok((stream, _)) = listener.accept().await {
-        let time = std::time::Duration::from_secs(5);
-        if let Ok(Some(mut stream)) = tokio::time::timeout(time, greet(stream, &key)).await {
-            while stream.peek(&mut [0]).await.is_ok_and(|n| n > 0) {
-                arriving.store(true, Ordering::SeqCst);
-                let Some(message) = receive(&mut stream, MESSAGE).await else {
-                    break;
-                };
-                let Some((head, body)) = crate::wire::unpack(&message) else {
-                    break;
-                };
-                let Ok(head) = serde_json::from_slice(head) else {
-                    break;
-                };
-                tell(head, body.to_vec());
-                arriving.store(false, Ordering::SeqCst);
+    let Some(mut stream) = greeted(listener, key).await else {
+        return;
+    };
+    while stream.peek(&mut [0]).await.is_ok_and(|n| n > 0) {
+        arriving.store(true, Ordering::SeqCst);
+        let Some(message) = receive(&mut stream, MESSAGE).await else {
+            break;
+        };
+        let Some((head, body)) = crate::wire::unpack(&message) else {
+            break;
+        };
+        let Ok(head) = serde_json::from_slice(head) else {
+            break;
+        };
+        tell(head, body.to_vec());
+        arriving.store(false, Ordering::SeqCst);
+    }
+    arriving.store(false, Ordering::SeqCst);
+}
+
+/// The first one with the key. Others on this computer can connect too, and
+/// must not hold it up by saying nothing.
+async fn greeted(listener: TcpListener, key: String) -> Option<TcpStream> {
+    let key: Arc<str> = key.into();
+    let mut guests = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            guest = listener.accept(), if guests.len() < GUESTS => {
+                let (stream, _) = guest.ok()?;
+                let key = key.clone();
+                let time = std::time::Duration::from_secs(5);
+                guests.spawn(async move { tokio::time::timeout(time, greet(stream, &key)).await });
             }
-            arriving.store(false, Ordering::SeqCst);
-            return;
+            Some(guest) = guests.join_next() => {
+                if let Ok(Ok(Some(stream))) = guest {
+                    return Some(stream);
+                }
+            }
         }
     }
 }

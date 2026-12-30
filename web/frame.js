@@ -16,9 +16,11 @@ const make = (name, props = {}, ...children) => {
 const utf8 = bytes => new TextDecoder().decode(bytes)
 
 let pdf = null
+// Found now, before an item can have a part with such a name.
+const pdfParts = new Map(['pdf', 'pdf-worker'].map(id => [id, document.getElementById(id)]))
 const loadPdf = () => pdf ??= (async () => {
   const load = id => {
-    const url = URL.createObjectURL(new Blob([document.getElementById(id).textContent], { type: 'text/javascript' }))
+    const url = URL.createObjectURL(new Blob([pdfParts.get(id).textContent], { type: 'text/javascript' }))
     return import(url).finally(() => URL.revokeObjectURL(url))
   }
   globalThis.pdfjsWorker = await load('pdf-worker')
@@ -31,9 +33,28 @@ prepare()
 dark.onchange = prepare // for the next diagram
 let diagrams = 0
 
+/** HTML as nodes, without all that can run a script. A script would run in this
+ *  frame, stay for the items after it, and could speak for the person. */
+function harmless(html) {
+  const inert = make('template', { innerHTML: html })
+  for (const node of inert.content.querySelectorAll('*')) {
+    if (/^(script|iframe|frame|object|embed|base|link|meta|set|animate.*)$/i.test(node.localName)) {
+      node.remove()
+      continue
+    }
+    for (const attribute of [...node.attributes]) {
+      // The browser, too, overlooks such letters in an address.
+      const value = attribute.value.replace(/[\0-\x20]/g, '')
+      // A name can hide a function of the document.
+      if (/^(on.*|name)$/i.test(attribute.name) || /^javascript:/i.test(value)) node.removeAttributeNode(attribute)
+    }
+  }
+  return inert.content
+}
+
 const drawers = {
   async md(into, bytes, part, files) {
-    into.innerHTML = marked.parse(utf8(bytes))
+    into.append(harmless(marked.parse(utf8(bytes))))
     for (const code of into.querySelectorAll('pre > code')) {
       const kind = { 'language-mermaid': 'mermaid', 'language-diff': 'diff' }[code.className]
       if (!kind) continue
@@ -281,7 +302,9 @@ const fromInside = {
   state(s) {
     inner = {
       y: Math.max(0, s.y | 0), height: Math.max(0, s.height | 0),
-      visible: String(s.visible), all: String(s.all), selection: String(s.selection), around: String(s.around),
+      // As long as our script makes them. The program hangs up at a very long message.
+      visible: String(s.visible).slice(0, 20000), all: String(s.all).slice(0, 2000000),
+      selection: String(s.selection).slice(0, 20000), around: String(s.around).slice(0, 5000),
     }
     reported?.()
     tell(read(), asked)

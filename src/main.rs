@@ -15,6 +15,8 @@ mod term;
 mod text;
 mod wire;
 
+use rustix::fs::Mode;
+use rustix::process::umask;
 use std::fmt::Write;
 use std::io::ErrorKind;
 use std::net::Ipv4Addr;
@@ -155,7 +157,12 @@ fn listen_on(path: &Path) -> Result<(UnixListener, SocketFile), String> {
         };
         format!("{}: {why}", path.display())
     };
-    let listener = UnixListener::bind(path).map_err(text)?;
+    // Closed from the first moment on. Without x, folders that are made
+    // meanwhile could not be used, so the rest follows below.
+    let mask = umask(Mode::from_raw_mode(0o077));
+    let listener = UnixListener::bind(path);
+    umask(mask);
+    let listener = listener.map_err(text)?;
     let file = SocketFile(path.into());
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(text)?;
     Ok((listener, file))
@@ -312,6 +319,29 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_socket_is_never_open_to_others() {
+        let path = std::env::temp_dir().join(format!("ade-test-{}", random_hex(8)));
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let modes = std::thread::scope(|s| {
+            let watch = s.spawn(|| {
+                let mut modes = std::collections::BTreeSet::new();
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+                        modes.insert(meta.permissions().mode() & 0o077);
+                    }
+                }
+                modes
+            });
+            for _ in 0..2000 {
+                listen_on(&path).unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            watch.join().unwrap()
+        });
+        assert_eq!(modes.into_iter().collect::<Vec<_>>(), [0]);
     }
 
     #[tokio::test]

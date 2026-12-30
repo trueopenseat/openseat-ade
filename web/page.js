@@ -8,6 +8,15 @@ export const make = (tag, props = {}, ...children) => {
   return node
 }
 export const button = (label, action) => make('button', { type: 'button', textContent: label, onclick: action })
+/** Keeps buttons still for a moment, when others stood there before. The second
+ *  half of a double click must not answer what nobody has read. */
+export function hold(...buttons) {
+  for (const b of buttons) {
+    b.disabled = true
+    clearTimeout(b.held)
+    b.held = setTimeout(() => { b.disabled = false }, 500)
+  }
+}
 export const narrow = matchMedia('(max-width: 760px)')
 
 const key = location.hash.slice(1)
@@ -90,6 +99,8 @@ export function cover(title, text, ...buttons) {
   $('cover').hidden = !title
   if (!title) return
   $('card').replaceChildren(make('h2', { textContent: title }), make('p', { textContent: text }), ...buttons)
+  // The first is harmless, and Enter takes it.
+  hold(...buttons.slice(1))
   buttons[0]?.focus()
 }
 
@@ -99,8 +110,10 @@ let asked = []
 let answered = [] // one can be on its way again while the person answers it
 
 function ask() {
-  $('question').hidden = !asked.length
-  $('wish').textContent = asked[0]?.text ?? ''
+  const text = asked[0]?.text ?? ''
+  if (text && text !== $('wish').textContent) hold($('allow'), $('deny'))
+  $('question').hidden = !text
+  $('wish').textContent = text
 }
 const answer = allow => () => {
   const { what } = asked.shift()

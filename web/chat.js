@@ -1,6 +1,6 @@
 // The conversation with an agent that has no terminal.
 
-import { $, button, make, on, send } from '/page.js'
+import { $, button, hold, make, on, send } from '/page.js'
 import '/marked.js'
 
 const talk = $('talk')
@@ -138,15 +138,18 @@ const draw = {
     }
     const known = details(tool)
     if (!known.length) known.push(make('p', { textContent: 'The agent does not say what exactly it wants to do.' }))
+    const buttons = options.map(option => button(visible(option.name), () => {
+      atEnd = true
+      // The next question can move to this place.
+      hold(...talk.querySelectorAll('.options button'))
+      send({ t: 'chat', do: 'answer', question: n, option: option.id })
+    }))
+    hold(...buttons)
     const box = make('div', { className: 'question open' },
       make('b', { textContent: `The agent asks${wishes[tool.does] ? ` ${wishes[tool.does]}` : ''}` }),
       ...known,
       ...tool.title ? [label('The agent calls it'), make('q', { textContent: visible(tool.title) })] : [],
-      make('div', { className: 'options' }, ...options.map(option => button(visible(option.name),
-        () => {
-          atEnd = true
-          send({ t: 'chat', do: 'answer', question: n, option: option.id })
-        }))))
+      make('div', { className: 'options' }, ...buttons))
     box.dataset.n = n
     box.setAttribute('role', 'group')
     box.setAttribute('aria-label', 'Question of the agent')
