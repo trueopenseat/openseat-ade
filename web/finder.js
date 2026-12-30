@@ -6,6 +6,7 @@ import { currentItem, onFrame } from '/panel.js'
 let past = []
 let withCommands = false
 let sure = null // the entry that is deleted when its button is pressed once more
+let asked = 0 // when that question came
 
 export function find(commands) {
   withCommands = commands
@@ -68,10 +69,14 @@ export function listAll() {
     const { day, time } = when(e.id)
     const asks = sure === e.id
     const forget = button(asks ? 'Delete?' : '✕', click => {
-      // A double click is one slip of the finger.
-      if (click.detail > 1) return
+      // A double click is one slip of the finger. Not every browser counts the
+      // taps of a finger, so the time decides, too. Keys have no detail.
+      if (click.detail > 1 || asks && click.detail && click.timeStamp - asked < 500) return
       sure = asks ? null : e.id
-      if (!asks) return listAll()
+      if (!asks) {
+        asked = performance.now()
+        return listAll()
+      }
       send({ t: 'forget', id: e.id })
       $('find').focus()
     })

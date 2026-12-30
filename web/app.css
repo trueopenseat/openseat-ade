@@ -59,7 +59,7 @@ section { min-width: 0; min-height: 0; display: flex; flex-direction: column }
   header, #top { padding-inline: 8px }
   header b { display: none }
   /* Only the dot; the word is cut off, but still read aloud. */
-  #connection.good { width: 8px; overflow: hidden }
+  #connection.good { flex: none; width: 8px; overflow: hidden }
   /* Trouble needs the room for its words. */
   header:has(.bad) :is(#folder, #agent) { display: none }
   #connection.bad { white-space: normal; line-height: 1.2 }

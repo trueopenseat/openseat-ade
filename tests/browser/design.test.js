@@ -127,6 +127,8 @@ test('design', { concurrency: 3 }, async t => {
         assert.deepEqual(wrong, [], where)
       }
       await fits('chat')
+      // Without its word, the dot alone tells that there is a connection.
+      assert.equal((await s.page.locator('#connection').boundingBox()).width, 8)
       const asked = s.agent('ade list --all')
       await s.page.locator('#question').waitFor()
       await fits('question')
@@ -148,6 +150,21 @@ test('design', { concurrency: 3 }, async t => {
       await s.page.getByText('No connection').waitFor()
       await fits('no connection')
     })),
+
+    it('the newest file is in sight', async () => {
+      const s = await start(phone)
+      await s.sees('INTRO')
+      const give = async n => {
+        s.file(`file-${n}.md`, 'text')
+        await s.agent(`ade give file-${n}.md`)
+        const newest = await s.page.locator('#files button', { hasText: `file-${n}.md` }).boundingBox()
+        assert.ok(newest.x >= 0 && newest.x + newest.width <= phone.width, `file ${n} at ${newest.x}`)
+      }
+      for (const n of [1, 2, 3, 4]) await give(n)
+      // Also when the person has moved the row.
+      await s.page.locator('#files').evaluate(row => { row.scrollLeft = row.scrollLeft ? 0 : row.scrollWidth })
+      await give(5)
+    }),
 
     it('the keys reach a console on a phone', async () => {
       const s = await start(phone)

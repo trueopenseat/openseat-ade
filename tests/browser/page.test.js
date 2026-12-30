@@ -285,6 +285,16 @@ test('all', parallel, async t => {
       await cross.dblclick()
       await sure.waitFor()
       assert.equal(await sure.innerText(), 'Delete?')
+      // Not every browser counts the two taps of a double tap, but each tells when they were.
+      const tap = (cross, after) => cross.evaluate((node, after) => {
+        const click = new MouseEvent('click', { bubbles: true, detail: 1 })
+        Object.defineProperty(click, 'timeStamp', { value: performance.now() + after })
+        node.dispatchEvent(click)
+      }, after)
+      await s.page.locator('#find').fill('plan')
+      await tap(cross, 0)
+      await tap(sure, 90)
+      assert.equal(await sure.count(), 1)
       // The question ends when the person does something else.
       await s.page.locator('#find').fill('plan')
       await cross.waitFor()
@@ -298,6 +308,12 @@ test('all', parallel, async t => {
       assert.equal(await plan.count(), 1)
       await s.page.keyboard.press('Enter')
       await plan.waitFor({ state: 'detached' })
+      // A later press is a second one, also with a finger.
+      const other = s.page.getByLabel('Delete? new plan.md')
+      await tap(s.page.getByLabel('Delete new plan.md'), 0)
+      await tap(other, 600)
+      await other.waitFor({ state: 'detached' })
+      assert.equal(await s.page.getByLabel('Delete new plan.md').count(), 0)
       await s.page.locator('#find').fill('') // else Escape only empties it
       await s.page.keyboard.press('Escape')
       assert.equal((await s.agent("ade read --all 'old plan.md'")).code, 1)
