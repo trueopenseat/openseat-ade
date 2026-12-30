@@ -4,7 +4,8 @@
 //!
 //! - It loads what the person's own start file would.
 //! - It writes marks, `ESC ] 777 ; ade ; NAME BEL` (or `ESC \` for BEL): `ready`
-//!   before each main prompt, and `start` when the agent's code begins. If its
+//!   before each main prompt, `rest` before the prompt for the rest of something
+//!   if its line editor draws only letters, and `start` when the agent's code begins. If its
 //!   line editor draws more than letters, also `code;HEX` with what was typed,
 //!   before it runs, and `more` before the prompt for the rest of something.
 //!   `SOFT` in `console.rs` is another way to write marks.

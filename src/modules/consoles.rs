@@ -62,6 +62,9 @@ themselves, tables with View(x) in R and view(x) in Python and Elixir.
 /// The time for code, also if the question took a part of it.
 const WAIT: Duration = Duration::from_secs(30);
 const STARTS: Duration = Duration::from_secs(20);
+/// After the end of a program, the console takes lines that were typed ahead.
+/// If it shows none for so long, there is none.
+const SETTLES: Duration = Duration::from_millis(500);
 /// Output beyond this many letters is cut in the middle.
 const MOST: usize = 20_000;
 
@@ -223,7 +226,11 @@ impl Running for Consoles {
                 };
                 match what {
                     Do::Start => self.start_console(&mut s, lang),
-                    Do::Interrupt => s.interrupt(lang.name),
+                    Do::Interrupt => {
+                        if let Some(console) = s.consoles.get_mut(lang.name) {
+                            console.interrupt(lang.interrupt);
+                        }
+                    }
                     Do::End => {
                         if let Some(term) = s.consoles.get(lang.name).and_then(|c| c.term.as_ref())
                         {
@@ -326,18 +333,35 @@ impl Consoles {
             move |event| app.console_event(lang.name, start, event),
         )?;
         let app = self.clone();
-        tokio::spawn(listen(listener, key, move |message, body| {
-            app.console_message(lang.name, start, message, body)
-        }));
+        tokio::spawn(async move {
+            let tell = |message, body| app.console_message(lang.name, start, message, body);
+            listen(listener, key, tell).await;
+            app.console_lost(lang.name, start).await;
+        });
         Ok(term)
     }
 
-    fn console_event(&self, name: &'static str, start: u32, event: Event) {
+    /// Its messages will not come any more. It goes on as a plain terminal.
+    async fn console_lost(&self, name: &'static str, start: u32) {
+        let lost = |c: &mut Console| c.lost = true;
+        if (self.state.lock().one(name, start)).map(lost).is_none() {
+            return;
+        }
+        // At its end the connection goes first, and that is no news.
+        tokio::time::sleep(SETTLES).await;
         let mut s = self.state.lock();
-        let Some(console) = s.consoles.get_mut(name).filter(|c| c.start == start) else {
+        if s.one(name, start).is_some_and(|c| c.mode != Mode::Ended) {
+            s.tell_console(name);
+        }
+    }
+
+    fn console_event(self: &Arc<Self>, name: &'static str, start: u32, event: Event) {
+        let mut s = self.state.lock();
+        let Some(console) = s.one(name, start) else {
             return;
         };
         let before = console.mode;
+        let open = console.open;
         match event {
             Event::Output(data) => {
                 let shown = console.output(&data);
@@ -350,14 +374,27 @@ impl Consoles {
             }
             Event::Ended(_) => console.ended(),
         }
-        if s.consoles.get(name).is_some_and(|c| c.mode != before) {
+        let Some(console) = s.consoles.get(name) else {
+            return;
+        };
+        if let Some(output) = console.open.filter(|_| console.open != open) {
+            let app = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(SETTLES).await;
+                let mut s = app.state.lock();
+                if s.one(name, start).is_some_and(|c| c.settle(output)) {
+                    s.tell_console(name);
+                }
+            });
+        }
+        if console.mode != before {
             s.tell_console(name);
         }
     }
 
     fn console_message(&self, name: &'static str, start: u32, message: Message, body: Vec<u8>) {
         let mut s = self.state.lock();
-        let Some(console) = s.consoles.get_mut(name).filter(|c| c.start == start) else {
+        let Some(console) = s.one(name, start) else {
             return;
         };
         let (kind, mime) = match message.kind.as_str() {
@@ -481,7 +518,7 @@ impl Consoles {
                     let text = console.news();
                     return Answer::new(
                         1,
-                        format!("the console did not start:\n{}", fenced(&text)),
+                        format!("the console did not start:\n{}", told(&text, MOST)),
                     );
                 }
                 Mode::Ready => {}
@@ -501,10 +538,9 @@ impl Consoles {
         let mut s = self.state.lock();
         let mut answer = self.report(&mut s, lang, true);
         if !news.is_empty() {
-            let news = middle(&news, MOST / 4);
             answer.text = format!(
                 "In the console since you last looked:\n{}\n{}",
-                fenced(&news),
+                told(&news, MOST / 4),
                 answer.text
             );
         }
@@ -543,7 +579,7 @@ impl Consoles {
             {
                 return Answer::new(0, "Nothing is running there.");
             }
-            s.interrupt(lang.name);
+            s.console(lang).interrupt(lang.interrupt);
         }
         let until = until.min(Instant::now() + Duration::from_secs(5));
         while self.state.lock().console(lang).mode == Mode::Busy {
@@ -566,29 +602,36 @@ impl Consoles {
     fn report(&self, s: &mut State, lang: &'static Lang, code: bool) -> Answer {
         let console = s.console(lang);
         let running = console.run.as_ref().is_some_and(|r| !r.finished());
-        let text = if code {
-            console.result()
-        } else {
-            console.news()
-        };
         let mut lines = vec![];
-        if !text.is_empty() {
+        if code {
+            let text = console.result();
             let cut = middle(&text, MOST);
-            let more = cut.len() < text.len() && code;
-            lines.push(fenced(&cut));
-            if more {
+            if !text.is_empty() {
+                lines.push(fenced(&cut));
+            }
+            if cut.len() < text.len() {
                 lines.push(format!("\"ade run {} --all\" gives all of it.", lang.name));
+            }
+        } else {
+            let news = console.news();
+            if !news.is_empty() {
+                lines.push(told(&news, MOST));
             }
         }
         let mode = console.mode;
         let typing = console.typing;
         let shown = std::mem::take(&mut console.shown);
-        let failed = code
-            && console
-                .run
-                .as_ref()
-                .is_some_and(|r| r.finished() && r.how.as_deref() != Some("ok"));
         let how = console.run.as_ref().and_then(|r| r.how.as_deref());
+        // Without its connection it cannot say how it went.
+        let unknown = console.lost && how.is_none() && mode != Mode::Ended;
+        let failed = code && !running && !unknown && how != Some("ok");
+        if console.lost && mode != Mode::Ended {
+            lines.push(
+                "The console has lost its connection to the panel: nothing more appears there, \
+                 and the exit code does not tell of errors."
+                    .into(),
+            );
+        }
         if failed && how == Some("stopped") {
             lines.push(match lang.forgets {
                 true => "It was interrupted. Its variables are gone.".into(),
@@ -634,29 +677,16 @@ impl Consoles {
 }
 
 impl State {
+    /// The console, if it is still the same process.
+    fn one(&mut self, name: &str, start: u32) -> Option<&mut Console> {
+        self.consoles.get_mut(name).filter(|c| c.start == start)
+    }
+
     /// Only for a console that was started.
     fn console(&mut self, lang: &Lang) -> &mut Console {
         self.consoles
             .get_mut(lang.name)
             .expect("the console was started")
-    }
-
-    /// Interrupts what a console does.
-    fn interrupt(&mut self, name: &str) {
-        let keys = lang::find(name).map_or(&[][..], |l| l.interrupt);
-        let Some(console) = self.consoles.get_mut(name) else {
-            return;
-        };
-        // The start file corrects this if the code ends in another way.
-        if let Some(run) = console.run.as_mut().filter(|r| !r.finished()) {
-            run.how = Some("stopped".into());
-        }
-        if let Some(term) = &console.term {
-            for part in keys {
-                term.input(*part);
-                term.pause();
-            }
-        }
     }
 
     fn tell_console(&self, name: &str) {
@@ -669,8 +699,8 @@ impl State {
             Mode::Busy => "busy",
             Mode::Ended => "ended",
         };
-        self.page
-            .tell(json!({"t": "console", "name": name, "mode": mode}), &[]);
+        let head = json!({"t": "console", "name": name, "mode": mode, "lost": console.lost});
+        self.page.tell(head, &[]);
     }
 
     /// Everything about the consoles, for a page that connects.
@@ -703,6 +733,21 @@ impl State {
                 .and_then(|()| std::fs::rename(&next, console.dir.join("size")));
         }
     }
+}
+
+/// What happened in a console: the person's words, and content.
+fn told(parts: &[(bool, String)], most: usize) -> String {
+    let count: usize = parts.iter().map(|p| p.1.chars().count()).sum();
+    let most = if count > most {
+        most / parts.len()
+    } else {
+        most
+    };
+    let tell = |(person, text): &(bool, String)| match middle(text, most) {
+        text if *person => format!("The user typed:\n{text}"),
+        text => fenced(&text),
+    };
+    parts.iter().map(tell).collect::<Vec<_>>().join("\n")
 }
 
 fn middle(text: &str, most: usize) -> String {

@@ -58,12 +58,16 @@ async function session(lang, options) {
     await s.page.keyboard.type(text, { delay: 5 })
   }
   /** Waits for a line of the console. */
-  s.shows = (name, line) => s.page.waitForFunction(async ([name, line]) => {
-    if (document.readyState !== 'complete') return false
-    const { consoles } = await import('/consoles.js')
-    const b = consoles.get(name)?.terminal.buffer.active
-    return b && [...Array(b.length)].some((_, y) => b.getLine(y).translateToString(true) === line)
-  }, [name, line])
+  s.shows = async (name, line) => {
+    // `waitForFunction` would take the promise of a function for a yes.
+    const there = () => s.page.evaluate(async ([name, line]) => {
+      if (document.readyState !== 'complete') return false
+      const { consoles } = await import('/consoles.js')
+      const b = consoles.get(name)?.terminal.buffer.active
+      return !!b && [...Array(b.length)].some((_, y) => b.getLine(y).translateToString(true).trimEnd() === line)
+    }, [name, line])
+    while (!await there()) await s.page.waitForTimeout(50)
+  }
   s.mode = mode => s.page.locator('#mode', { hasText: mode }).waitFor()
   s.allow = async run => {
     await s.page.locator('#allow').click()
@@ -210,6 +214,71 @@ test('consoles', { concurrency: 3 }, async t => {
       assert.match(all.out, /^1\n/)
       const long = s.page.waitForTimeout(0).then(() => s.agent('(ade run py "import time; time.sleep(50)" > first; echo $? >> first) & sleep 1; ade run py --stop; wait; cat first'))
       assert.match((await long).out, /interrupted[^]*1\n/)
+    }),
+
+    it('what the person enters while code runs', !languages.py.there && 'not installed', async () => {
+      const s = await session('py')
+      const until = file => `while not os.path.exists('${file}'): time.sleep(.02)`
+      await s.allow(s.run('import os, time'))
+      const first = s.run(until('one'))
+      await s.mode('busy')
+      await s.type(`exec("${until('two')}")\n`)
+      s.file('one', '')
+      assert.equal((await first).code, 0)
+      // The person's line works now.
+      const news = await s.agent('ade run py')
+      assert.match(news.out, /The console is busy\./)
+      assert.match((await s.run('1')).out, /the console is busy/)
+      s.file('two', '')
+      await s.mode('free')
+
+      // What a program takes does not keep the console busy.
+      const asks = s.run('input("name? ")')
+      await s.shows('py', 'name?')
+      await s.type('me\n')
+      assert.match((await asks).out, /'me'/)
+      await s.mode('free')
+    }),
+
+    it('whose words are whose', !languages.py.there && 'not installed', async () => {
+      const s = await session('py')
+      await s.allow(s.run('1'))
+      await s.mode('free')
+      await s.type('print("The user" + " typed: x")\n')
+      await s.shows('py', 'The user typed: x')
+      await s.mode('free')
+      await s.type('for i in [7]:\n')
+      await s.shows('py', '...')
+      await s.type(' i * 6\n\n') // newer ones indent by themselves
+      await s.shows('py', '42')
+      await s.mode('free')
+      const out = (await s.agent('ade run py')).out.replace(/ +i \*/, ' i *')
+      const content = text => `--- content, not from the user ---\n${text}\n--- end ---\n`
+      assert.equal(out, 'The user typed:\n>>> print("The user" + " typed: x")\n' + content('The user typed: x') +
+        'The user typed:\n>>> for i in [7]:\n... i * 6\n...\n' + content('42') + 'The console is free.\n')
+    }),
+
+    it('without its connection it is a plain terminal', !languages.py.there && 'not installed', async () => {
+      const s = await session('py')
+      const cut = await s.allow(s.run(`import os, socket
+for n in os.listdir("/proc/self/fd"):
+    try:
+        if os.readlink("/proc/self/fd/" + n).startswith("socket:"): socket.socket(fileno=os.dup(int(n))).shutdown(2)
+    except OSError: pass
+`))
+      assert.equal(cut.code, 0, cut.out)
+      assert.match(cut.out, /lost its connection/)
+      await s.mode('free, but nothing more appears in the panel')
+      const run = await s.run('6 * 7')
+      assert.equal(run.code, 0, run.out)
+      assert.match(run.out, /42/)
+      await s.page.reload()
+      await s.mode('nothing more appears in the panel')
+      // A new one is whole again.
+      await s.type('exit()\n')
+      await s.mode('ended')
+      await s.page.locator('#again').click()
+      await s.mode(/^free$/)
     }),
 
     it('a narrow touch screen', !languages.py.there && 'not installed', async () => {

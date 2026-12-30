@@ -200,5 +200,6 @@ local({
 
   # \001 and \002 tell the line editor that the mark takes no room.
   options(prompt = paste0("\001\033]777;ade;ready\a\002", getOption("prompt")))
+  options(continue = paste0("\001\033]777;ade;rest\a\002", getOption("continue")))
   cat(R.version.string, "in", R.home(), "\n")
 })

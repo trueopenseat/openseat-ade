@@ -71,7 +71,28 @@ pub struct Console {
     first: Option<usize>,
     /// What was typed is no whole expression yet.
     more: bool,
+    /// The keys of an interruption that waits until the agent's code has
+    /// begun. Before, they would delete the call that is still to be read.
+    late: Keys,
+    /// Where the person's line begins, while a prompt waits for one.
+    line: Option<usize>,
+    /// How many lines the person sent and the console has not taken. It does
+    /// so at its next prompts, if no program has read them.
+    ahead: usize,
+    /// There is such a line at the last prompt. The number changes with each
+    /// output.
+    pub open: Option<u32>,
+    outputs: u32,
+    /// It says itself what was typed, with the mark `code`.
+    says: bool,
+    /// The places of what the person typed and the agent has not seen.
+    theirs: Vec<(usize, usize)>,
+    /// Its messages do not arrive any more.
+    pub lost: bool,
 }
+
+/// Keys, with a pause between the parts.
+pub type Keys = &'static [&'static str];
 
 impl Console {
     pub fn new(dir: PathBuf, size: (u16, u16)) -> Self {
@@ -92,7 +113,31 @@ impl Console {
             prompt: 0,
             first: None,
             more: false,
+            late: &[],
+            line: None,
+            ahead: 0,
+            open: None,
+            outputs: 0,
+            says: false,
+            theirs: vec![],
+            lost: false,
         }
+    }
+
+    /// The agent's code was handed over, and the console has not begun it.
+    fn waits(&self) -> bool {
+        let run = self.run.as_ref();
+        run.is_some_and(|r| r.from.is_none() && !r.finished())
+    }
+
+    /// Whether the line that the console takes now is the person's.
+    fn take_line(&mut self) -> bool {
+        if self.waits() {
+            return false;
+        }
+        let ahead = self.ahead > 0;
+        self.ahead = self.ahead.saturating_sub(1);
+        ahead
     }
 
     fn end(&self) -> usize {
@@ -150,12 +195,15 @@ impl Console {
             self.held = rest;
             self.mark(&name);
         }
+        self.outputs += 1;
+        self.open = self.open.map(|_| self.outputs);
         shown
     }
 
     /// Lets the held text go to the terminal and the log.
     fn pass(&mut self, shown: &mut Vec<u8>) {
         shown.extend_from_slice(&self.held);
+        self.find_line(self.end());
         self.log.append(&mut self.held);
         // In larger steps, because it moves everything.
         if self.log.len() > KEEP + (KEEP >> 2) {
@@ -165,6 +213,40 @@ impl Console {
         }
     }
 
+    /// A line end after a prompt: the console has taken a line. `from` is the
+    /// place of the held text.
+    fn find_line(&mut self, from: usize) {
+        if self.says {
+            return;
+        }
+        for n in 0..self.held.len() {
+            if self.held[n] == b'\n'
+                && let Some(line) = self.line
+            {
+                let next = from + n + 1;
+                self.line = (!self.waits()).then_some(next);
+                if self.take_line() {
+                    self.theirs.push((line, next));
+                    self.line = None;
+                    self.open = None;
+                    self.mode = Mode::Busy;
+                }
+            }
+        }
+    }
+
+    /// Nothing came at this prompt, so a program has taken the lines, and the
+    /// console is free. True if that is new.
+    pub fn settle(&mut self, output: u32) -> bool {
+        let settled = self.open == Some(output);
+        if settled {
+            self.open = None;
+            self.ahead = 0;
+            self.mode = Mode::Ready;
+        }
+        settled
+    }
+
     fn mark(&mut self, name: &[u8]) {
         let end = self.end();
         let run = self.run.as_mut().filter(|r| !r.finished());
@@ -172,22 +254,40 @@ impl Console {
             (b"start", Some(run)) => {
                 run.from = Some(end);
                 self.first = None;
+                self.line = None;
+                self.open = None;
                 self.mode = Mode::Busy;
+                let late = std::mem::take(&mut self.late);
+                self.press(late);
             }
             (b"more", _) => self.more = true,
+            (b"rest", _) => {
+                self.line.get_or_insert(end);
+            }
             // The prompt for the rest of an expression.
             (b"ready", _) if std::mem::take(&mut self.more) => self.mode = Mode::Busy,
             (b"ready", _) => {
                 // An empty prompt that is drawn again stands for the old one.
                 let old = self.prompt.saturating_sub(self.cut).min(self.log.len());
-                let again = self.mode == Mode::Ready && !self.typing;
+                let empty = self.mode == Mode::Ready || self.open.is_some();
+                let again = empty && !self.typing;
                 if again && !self.log[old..].contains(&b'\n') {
                     self.log.truncate(old);
                 }
                 let end = self.end();
                 self.prompt = end;
                 self.first.get_or_insert(end);
-                self.mode = Mode::Ready;
+                // Some line editors draw the prompt again with each letter.
+                let call = self.waits() && self.ahead == 0;
+                let same = self.line.is_some() && (!self.says || call);
+                self.line.get_or_insert(end);
+                if !same {
+                    self.open = (self.ahead > 0).then_some(self.outputs);
+                    self.mode = match self.open {
+                        Some(_) => Mode::Busy,
+                        None => Mode::Ready,
+                    };
+                }
                 let run = self.run.as_mut().filter(|r| !r.finished());
                 if let Some(run) = run.filter(|r| r.from.is_some()) {
                     run.to = Some(end);
@@ -199,10 +299,19 @@ impl Console {
                     let first = self.first.take().unwrap_or(end);
                     self.log.truncate(first.saturating_sub(self.cut));
                     self.seen = self.seen.min(first);
+                    let known = self.theirs.len();
+                    self.theirs.retain(|t| t.1 <= first);
+                    let theirs = self.theirs.len() < known || self.take_line();
                     let code = String::from_utf8_lossy(&code)
                         .trim_end()
                         .replace('\n', "\n+ ");
                     self.log.extend(format!("> {code}\n").into_bytes());
+                    if theirs {
+                        self.theirs.push((first, self.end()));
+                    }
+                    self.says = true;
+                    self.line = None;
+                    self.open = None;
                     self.mode = Mode::Busy;
                 }
             }
@@ -217,9 +326,17 @@ impl Console {
             }
             return;
         }
+        if data == "\x03" && self.waits() && self.mode == Mode::Busy {
+            self.typing = false;
+            return self.interrupt(&["\x03"]);
+        }
         let sent = data.rfind(['\r', '\n']);
-        if sent.is_some() && self.mode == Mode::Ready {
-            self.mode = Mode::Busy;
+        if sent.is_some() {
+            self.ahead += data.matches(['\r', '\n']).count();
+            self.open = None;
+            if self.mode == Mode::Ready {
+                self.mode = Mode::Busy;
+            }
         }
         // Ctrl-C clears the line; the prompt may stay as it is.
         self.typing = match sent.max(data.rfind('\x03')) {
@@ -238,14 +355,39 @@ impl Console {
             ..Run::default()
         });
         self.mode = Mode::Busy;
+        self.late = &[];
         if let Some(term) = &self.term {
             term.input(format!("{call}\r"));
+        }
+    }
+
+    /// Interrupts what it does, or the agent's code as soon as that begins.
+    pub fn interrupt(&mut self, keys: Keys) {
+        let waits = self.waits() && self.mode == Mode::Busy;
+        // The start file corrects this if the code ends in another way.
+        if let Some(run) = self.run.as_mut().filter(|r| !r.finished()) {
+            run.how = Some("stopped".into());
+        }
+        if waits {
+            self.late = keys;
+        } else {
+            self.press(keys);
+        }
+    }
+
+    fn press(&self, keys: Keys) {
+        if let Some(term) = &self.term {
+            for part in keys {
+                term.input(*part);
+                term.pause();
+            }
         }
     }
 
     pub fn ended(&mut self) {
         self.mode = Mode::Ended;
         self.typing = false;
+        self.open = None;
         let end = self.end();
         if let Some(run) = self.run.as_mut().filter(|r| !r.finished()) {
             run.from.get_or_insert(end);
@@ -266,14 +408,35 @@ impl Console {
         }
     }
 
-    /// What happened since the agent looked last.
-    pub fn news(&mut self) -> String {
+    /// What happened since the agent looked last, in parts: whether the
+    /// person typed it, and the text.
+    pub fn news(&mut self) -> Vec<(bool, String)> {
         // An empty prompt is no news.
-        let empty = self.mode == Mode::Ready && !self.typing;
+        let empty = (self.mode == Mode::Ready || self.open.is_some()) && !self.typing;
         let end = if empty { self.prompt } else { self.end() };
-        let text = self.plain(self.seen.min(end), end);
+        let mut at = self.seen.min(end);
+        let mut parts: Vec<(bool, String)> = vec![];
+        let mut add = |person: bool, from: usize, to: usize| {
+            let text = self.plain(from, to);
+            let text = text.trim_end().trim_matches('\n');
+            match parts.last_mut() {
+                _ if text.is_empty() => {}
+                Some(last) if last.0 == person => last.1 += &format!("\n{text}"),
+                _ => parts.push((person, text.into())),
+            }
+        };
+        for &(from, to) in &self.theirs {
+            // What was cut off in between is gone.
+            if from >= at.max(self.cut) && to <= end {
+                add(false, at, from);
+                add(true, from, to);
+                at = to;
+            }
+        }
+        add(false, at, end);
+        self.theirs.retain(|t| t.1 > end);
         self.seen = end;
-        text.trim_end().trim_matches('\n').into()
+        parts
     }
 
     /// What the last code of the agent has printed until now.
@@ -447,6 +610,135 @@ mod tests {
         Console::new("/".into(), (24, 80))
     }
 
+    impl Console {
+        /// All parts as one text.
+        fn all_news(&mut self) -> String {
+            let parts: Vec<_> = self.news().into_iter().map(|p| p.1).collect();
+            parts.join("\n")
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interruption_waits_until_the_code_has_begun() {
+        use crate::term::Event;
+        // It reads nothing for a moment, as a console that is still at work.
+        let script = "echo up; sleep 0.3; read x; echo \"got $x\"; exec sleep 60";
+        let command = ["sh", "-c", script].map(String::from);
+        for typed in [false, true] {
+            let (tell, mut heard) = tokio::sync::mpsc::unbounded_channel();
+            let term = Term::start(&command, "/".as_ref(), &[], (24, 80), move |e| {
+                let _ = tell.send(e);
+            });
+            let mut c = console();
+            c.term = Some(term.unwrap());
+            c.output(b"\x1b]777;ade;ready\x07> ");
+            let mut all = String::new();
+            while let Some(Event::Output(data)) = heard.recv().await {
+                let before = all.contains("up");
+                all += &String::from_utf8_lossy(&data);
+                if !before && all.contains("up") {
+                    c.start_run(1, "call");
+                    match typed {
+                        true => c.typed("\x03"),
+                        false => c.interrupt(&["\x03"]),
+                    }
+                }
+                if all.contains("got call") {
+                    c.output(b"\x1b]777;ade;start\x07");
+                }
+            }
+            // The interruption has ended it, but not before it had the call.
+            assert!(all.contains("got call"), "{all}");
+            assert_eq!(c.run.unwrap().how.as_deref(), Some("stopped"));
+        }
+    }
+
+    #[test]
+    fn a_line_that_was_typed_ahead_keeps_it_busy() {
+        let ready = b"\x1b]777;ade;ready\x07> ";
+        let mut c = console();
+        c.output(ready);
+        c.start_run(1, "call");
+        c.output(b"call\r\n\x1b]777;ade;start\x07");
+        c.typed("a\rb\r");
+        c.output(b"a\r\nb\r\n");
+        for line in ["a", "b"] {
+            c.output(ready);
+            assert!(c.run.as_ref().unwrap().finished());
+            assert_eq!(c.mode, Mode::Busy);
+            let open = c.open.unwrap();
+            c.output(format!("{line}\r\nout\r\n").as_bytes());
+            assert!(!c.settle(open));
+            assert_eq!(c.mode, Mode::Busy);
+        }
+        c.output(ready);
+        assert_eq!(c.mode, Mode::Ready);
+        c.result();
+        let parts = c.news();
+        let parts: Vec<_> = parts.iter().map(|p| (p.0, p.1.as_str())).collect();
+        let (a, b) = ((true, "> a"), (true, "> b"));
+        assert_eq!(parts, [a, (false, "out"), b, (false, "out")]);
+    }
+
+    #[test]
+    fn a_line_that_is_drawn_again_is_one() {
+        let mut c = console();
+        c.output(b"\x1b]777;ade;ready\x07> ");
+        c.typed("f()\r");
+        c.output(b"f(\r\x1b]777;ade;ready\x07> f()\r\n");
+        assert_eq!(c.mode, Mode::Busy);
+        assert_eq!(c.news(), [(true, "> f()".into())]);
+    }
+
+    #[test]
+    fn a_call_that_is_being_drawn_is_not_free() {
+        let mut c = console();
+        c.output(b"\x1b]777;ade;ready\x07> ");
+        c.start_run(1, "f()");
+        for part in ["f", "f(", "f()"] {
+            c.output(format!("\x1b[2D\x1b]777;ade;ready\x07> {part}").as_bytes());
+            assert_eq!(c.mode, Mode::Busy);
+        }
+        // It could not be called.
+        c.output(b"\n\rno f\r\n\x1b]777;ade;ready\x07> ");
+        assert_eq!(c.mode, Mode::Ready);
+    }
+
+    #[test]
+    fn nor_where_the_console_says_what_was_typed() {
+        let ready = b"\x1b]777;ade;ready\x07> ";
+        let mut c = console();
+        c.output(ready);
+        c.typed("1\r");
+        c.output(b"1\r\n\x1b]777;ade;code;31\x07");
+        c.output(ready);
+        c.start_run(1, "f()");
+        c.output(ready);
+        assert_eq!(c.mode, Mode::Busy);
+        c.output(b"f()\r\n\x1b]777;ade;code;662829\x07no f\r\n");
+        c.output(ready);
+        assert_eq!(c.mode, Mode::Ready);
+        assert_eq!(c.news()[0], (true, "> 1".into()));
+    }
+
+    #[test]
+    fn a_line_that_a_program_took_does_not() {
+        let mut c = console();
+        c.output(b"\x1b]777;ade;ready\x07> ");
+        c.typed("ask()\r");
+        c.output(b"ask()\r\n? ");
+        c.typed("me\r");
+        c.output(b"me\r\nhello me\r\n\x1b]777;ade;ready\x07> ");
+        assert_eq!(c.mode, Mode::Busy);
+        let open = c.open.unwrap();
+        assert!(c.settle(open));
+        assert_eq!(c.mode, Mode::Ready);
+        // What a program prints at the prompt is not the person's.
+        c.output(b"The user says yes\r\n");
+        let theirs: Vec<_> = c.news().into_iter().filter(|p| p.0).collect();
+        assert_eq!(theirs, [(true, "> ask()".into())]);
+    }
+
     #[test]
     fn marks_never_show_wherever_they_are_split() {
         let data = b"a\x1b]777;ade;ready\x1b\\> \x1b]0;title\x07b\x1b[1mc";
@@ -465,7 +757,7 @@ mod tests {
             let mut c = console();
             let shown: Vec<u8> = data.chunks(size).flat_map(|d| c.output(d)).collect();
             assert_eq!(shown, b"a\r\niex> ", "in steps of {size}");
-            assert_eq!((c.mode, c.news().as_str()), (Mode::Ready, "a"));
+            assert_eq!((c.mode, c.all_news().as_str()), (Mode::Ready, "a"));
         }
     }
 
@@ -482,10 +774,10 @@ mod tests {
             c.result(),
             "> log(-1)\n[1] NaN\nWarning message:\nNaNs produced"
         );
-        assert_eq!(c.news(), "");
+        assert_eq!(c.all_news(), "");
         c.typed("x <- 1\r");
         c.output(b"x <- 1\r\n\x1b]777;ade;ready\x07> ");
-        assert_eq!(c.news(), "> x <- 1");
+        assert_eq!(c.all_news(), "> x <- 1");
     }
 
     #[test]
@@ -499,7 +791,7 @@ mod tests {
         assert_eq!((c.typing, c.mode), (false, Mode::Busy));
         // Typed ahead, before the console is ready again.
         c.typed("y");
-        c.output(b"\x1b]777;ade;ready\x07> y");
+        c.output(b"\r\n\x1b]777;ade;ready\x07> y");
         assert_eq!((c.typing, c.mode), (true, Mode::Ready));
         c.typed("\x03");
         assert!(!c.typing);
@@ -517,7 +809,8 @@ mod tests {
         c.output(b"\x1b]777;ade;code;312b31\x07");
         assert_eq!(c.mode, Mode::Busy);
         c.output(b"Out[1]: 2\r\n\x1b]777;ade;ready\x07In [2]: ");
-        assert_eq!(c.news(), "> 1+1\nOut[1]: 2");
+        let news = [(true, "> 1+1".into()), (false, "Out[1]: 2".into())];
+        assert_eq!(c.news(), news);
     }
 
     #[test]

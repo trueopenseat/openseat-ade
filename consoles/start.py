@@ -176,10 +176,11 @@ def _start():
         rich(x)
 
     def run(n):
-        mark("start")
         how, hook = "stopped", sys.displayhook
         file = os.path.join(folder, f"{n}.py")
         try:
+            # An interruption may come right after this.
+            mark("start")
             sys.displayhook = shown
             with open(file, encoding="utf-8") as f:
                 code = f.read()
@@ -267,15 +268,19 @@ def _start():
 
     class Prompt:
         # \001 and \002 tell the line editor that the mark takes no room.
+        def __init__(self, name, text):
+            self.text = f"\001\033]777;ade;{name}\a\002{text}"
+
         def __str__(self):
-            return "\001\033]777;ade;ready\a\002>>> "
+            return self.text
 
     def hook(x, plain=sys.displayhook):
         plain(x)
         if x is not None:
             rich(x)
 
-    sys.ps1 = Prompt()
+    sys.ps1 = Prompt("ready", ">>> ")
+    sys.ps2 = Prompt("rest", "... ")
     sys.displayhook = hook
     if before:
         with open(before, encoding="utf-8") as f:

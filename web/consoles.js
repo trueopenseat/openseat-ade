@@ -60,7 +60,8 @@ function drawBar() {
     b.setAttribute('aria-current', name === open)
     return b
   }))
-  mode.textContent = c.mode
+  const lost = c.lost && c.mode !== 'ended'
+  mode.textContent = c.mode + (lost ? ', but nothing more appears in the panel' : '')
   interrupt.hidden = c.mode === 'ended'
   interrupt.disabled = c.mode !== 'busy'
   again.hidden = c.mode !== 'ended'
@@ -113,6 +114,7 @@ on('console', head => {
   const isNew = !consoles.has(head.name) || !open
   const c = consoleOf(head.name)
   c.mode = head.mode
+  c.lost = head.lost
   if (head.mode === 'starting' || !c.told) {
     c.told = true
     if (isNew || head.mode === 'starting') showConsole(head.name)
