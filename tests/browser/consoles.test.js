@@ -20,25 +20,25 @@ const SVG = `<svg xmlns='http://www.w3.org/2000/svg' width='80' height='80'><cir
 /** The same for each language: what it is called, and the words of the language. */
 const languages = {
   r: {
-    title: 'R', there: works('R', '--version'),
+    title: 'R', prompt: '> ', there: works('R', '--version'),
     set: 'x <- 41\nx + 1', prints: /> x <- 41\n> x \+ 1\n\[1\] 42/,
     fail: 'y <- 5\nstop("oops")\ny <- 6', y: /\[1\] 5\n/,
     typed: 'z <- x * 2', wait: 'Sys.sleep(60)',
   },
   py: {
-    title: 'Python', there: works('python3', '-V'),
+    title: 'Python', prompt: '>>> ', there: works('python3', '-V'),
     set: 'x = 41\nx + 1', prints: />>> x = 41\n>>> x \+ 1\n42/,
     fail: 'y = 5\nraise ValueError("oops")\ny = 6', y: />>> y\n5\n/,
     typed: 'z = x * 2', wait: 'import time; time.sleep(60)',
   },
   jl: {
-    title: 'Julia', there: works('julia', '--version'),
+    title: 'Julia', prompt: 'julia> ', there: works('julia', '--version'),
     set: 'x = 41;\nx + 1', prints: /julia> x = 41;\njulia> x \+ 1\n42/,
     fail: 'y = 5\nerror("oops")\ny = 6', y: /julia> y\n5\n/,
     typed: 'z = x * 2', wait: 'sleep(60)',
   },
   ex: {
-    title: 'Elixir', there: works('elixir', '--version'),
+    title: 'Elixir', prompt: 'iex> ', there: works('elixir', '--version'),
     set: 'x = 41\nx + 1', prints: /iex> x = 41\n41\niex> x \+ 1\n42/,
     fail: 'y = 5\nraise "oops"\ny = 6', y: null, // IEx keeps nothing of a failed input
     typed: 'z = x * 2', wait: 'Process.sleep(60000)', forgets: true,
@@ -100,6 +100,8 @@ test('consoles', { concurrency: 3 }, async t => {
       while ((await s.run('1')).code) await s.page.waitForTimeout(50)
 
       const long = s.run(l.wait)
+      // The empty line above makes it busy for a moment, too.
+      await s.shows(lang, l.prompt + l.wait)
       await s.mode('busy')
       await s.page.locator('#interrupt').click()
       const stopped = await long
