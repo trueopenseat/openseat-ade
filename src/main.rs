@@ -9,6 +9,7 @@ mod lock;
 mod mailbox;
 mod module;
 mod modules;
+mod pipe;
 mod server;
 mod term;
 mod text;

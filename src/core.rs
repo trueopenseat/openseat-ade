@@ -2,6 +2,7 @@
 //! questions to the person. It knows no module by name.
 
 mod agent;
+mod chat;
 mod consent;
 mod items;
 mod page;
@@ -75,8 +76,13 @@ enum FromPage {
         agent: Option<String>,
         #[serde(default)]
         resume: bool,
+        /// The person trusts the folder.
+        #[serde(default)]
+        trust: bool,
     },
     Stop,
+    /// In a conversation without a terminal.
+    Chat(chat::Act),
     /// The person's answer to a question.
     Answer {
         what: String,
@@ -147,10 +153,9 @@ impl Core {
     pub fn attach(&self, to: mpsc::Sender<Vec<u8>>, slow: Arc<Notify>) {
         let mut s = self.state();
         self.page.connect(to, slow);
-        s.agent.terminal.redraw = true;
         self.tell_session(&s);
         s.items.tell_files();
-        s.agent.terminal.tell_past(&self.page);
+        s.agent.tell_past_again(&self.page);
         s.items.tell_item();
     }
 
@@ -180,10 +185,15 @@ impl Core {
                 cols,
             } => self.resize_agent(&mut s, rows, cols),
             FromPage::Input { .. } | FromPage::Resize { .. } => {}
-            FromPage::Message { text, paste } => self.say(&s, text, paste),
+            FromPage::Message { text, paste } => self.say(&mut s, text, paste),
             FromPage::Enter => self.enter(&mut s),
-            FromPage::Start { agent, resume } => self.choose(&mut s, agent, resume),
+            FromPage::Start {
+                agent,
+                resume,
+                trust,
+            } => self.choose(&mut s, agent, resume, trust),
             FromPage::Stop => s.agent.stop(),
+            FromPage::Chat(act) => self.act(&mut s, act),
             FromPage::Answer { what, allow } => s.consents.answer(&what, allow),
             FromPage::Got { hand } => self.page.got(hand),
             FromPage::Drawn { id, problems } => s.items.drawn(id, problems),
@@ -243,7 +253,7 @@ pub mod tests {
         }
 
         pub fn agent_size(&self) -> Option<(u16, u16)> {
-            self.state().agent.terminal.size
+            self.state().agent.size
         }
     }
 }

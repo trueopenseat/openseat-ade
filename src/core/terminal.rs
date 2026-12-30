@@ -7,8 +7,6 @@ use serde_json::json;
 #[derive(Default)]
 pub(super) struct Terminal {
     pub term: Option<Term>,
-    /// As the page has room for it.
-    pub size: Option<(u16, u16)>,
     /// A page is new and the agent has to draw itself again.
     pub redraw: bool,
 }
@@ -20,24 +18,24 @@ impl Terminal {
         page.tell(json!({"t": "output", "past": true}), &past);
     }
 
-    /// Takes the size of the page. True if `fit` has to follow a little later.
-    pub fn resize(&mut self) -> bool {
+    /// Takes the size for which the page has room. True if `fit` has to follow a little later.
+    pub fn resize(&mut self, size: Option<(u16, u16)>) -> bool {
         // One row less and back makes a full-screen agent draw itself again.
         let redraw = std::mem::take(&mut self.redraw);
-        match (&self.term, self.size) {
+        match (&self.term, size) {
             (Some(term), Some((rows, cols))) if redraw => {
                 term.resize(rows - 1, cols);
                 true
             }
             _ => {
-                self.fit();
+                self.fit(size);
                 false
             }
         }
     }
 
-    pub fn fit(&self) {
-        if let (Some(term), Some((rows, cols))) = (&self.term, self.size) {
+    pub fn fit(&self, size: Option<(u16, u16)>) {
+        if let (Some(term), Some((rows, cols))) = (&self.term, size) {
             term.resize(rows, cols);
         }
     }

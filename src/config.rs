@@ -1,7 +1,8 @@
-//! The configuration file and the agent remembered for each folder.
+//! The configuration file, and what is remembered for each folder.
 
+use crate::core::private;
 use crate::modules::ConsoleSettings;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,15 @@ pub struct Agent {
     /// Arguments that continue the last conversation.
     #[serde(default)]
     pub resume: Vec<String>,
+    /// It has no terminal, but a protocol for conversations.
+    pub chat: Option<Protocol>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    /// The Agent Client Protocol over standard input and output.
+    Acp,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -45,6 +55,7 @@ fn built_in() -> Agents {
         command: words(&[command]),
         intro: vec![],
         resume: vec![],
+        chat: None,
     };
     BTreeMap::from([
         (
@@ -53,6 +64,7 @@ fn built_in() -> Agents {
                 command: words(&["claude"]),
                 intro: words(&["--append-system-prompt", "{intro}"]),
                 resume: words(&["--continue"]),
+                chat: None,
             },
         ),
         ("codex".into(), plain("codex")),
@@ -91,6 +103,12 @@ fn parse(text: &str) -> Result<Config, String> {
     for (name, agent) in &file.agent {
         if agent.command.first().is_none_or(|c| c.is_empty()) {
             return Err(format!("agent.{name}: command is empty"));
+        }
+        // The protocol has its own ways for both.
+        if agent.chat.is_some() && !(agent.intro.is_empty() && agent.resume.is_empty()) {
+            return Err(format!(
+                "agent.{name}: intro and resume do not go together with chat"
+            ));
         }
     }
     // A module checks its own table.
@@ -154,11 +172,57 @@ fn remember_in(file: &Path, folder: &Path, agent: &str) -> io::Result<()> {
     };
     let mut all = folders(file);
     all.insert(folder.into(), agent.into());
-    let dir = file.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let next = dir.join(format!("folders.{}.tmp", std::process::id()));
-    std::fs::write(&next, toml::to_string(&all).map_err(io::Error::other)?)?;
+    save(file, &all)
+}
+
+fn save(file: &Path, all: &impl Serialize) -> io::Result<()> {
+    std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))?;
+    let next = file.with_extension(format!("{}.tmp", std::process::id()));
+    let text = toml::to_string(all).map_err(io::Error::other)?;
+    private(&next, text.as_bytes())?;
     std::fs::rename(next, file)
+}
+
+/// What is remembered of the agents with a chat in one folder.
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct Chats {
+    /// The person said that such an agent may start here.
+    #[serde(default)]
+    pub trusted: bool,
+    /// The last conversation with each agent that can continue one.
+    #[serde(default)]
+    pub last: BTreeMap<String, String>,
+}
+
+fn chats_file() -> PathBuf {
+    base("XDG_STATE_HOME", ".local/state").join("chats.toml")
+}
+
+fn all_chats(file: &Path) -> BTreeMap<String, Chats> {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn chats(folder: &Path) -> Chats {
+    let folder = folder.to_str();
+    folder
+        .and_then(|f| all_chats(&chats_file()).remove(f))
+        .unwrap_or_default()
+}
+
+pub fn change_chats(folder: &Path, change: impl FnOnce(&mut Chats)) -> io::Result<()> {
+    change_chats_in(&chats_file(), folder, change)
+}
+
+fn change_chats_in(file: &Path, folder: &Path, change: impl FnOnce(&mut Chats)) -> io::Result<()> {
+    let Some(folder) = folder.to_str() else {
+        return Ok(());
+    };
+    let mut all = all_chats(file);
+    change(all.entry(folder.into()).or_default());
+    save(file, &all)
 }
 
 #[cfg(test)]
@@ -182,6 +246,38 @@ mod tests {
         assert!(empty.contains("agent.mine"), "{empty}");
         let none = parse("[console.cobol]\ncommand = [\"x\"]").unwrap_err();
         assert!(none.contains("cobol"), "{none}");
+    }
+
+    #[test]
+    fn a_chat_needs_its_key() {
+        let agent = |more: &str| parse(&format!("[agent.a]\ncommand = [\"a\"]\n{more}"));
+        assert_eq!(agent("").unwrap().agents["a"].chat, None);
+        let chat = agent("chat = \"acp\"").unwrap();
+        assert_eq!(chat.agents["a"].chat, Some(Protocol::Acp));
+        assert!(agent("chat = \"x\"").unwrap_err().contains("acp"));
+        for other in ["intro = [\"{intro}\"]", "resume = [\"-c\"]"] {
+            let why = agent(&format!("chat = \"acp\"\n{other}")).unwrap_err();
+            assert!(why.contains("agent.a"), "{why}");
+        }
+    }
+
+    #[test]
+    fn chats_are_remembered_in_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ade-test-{}", crate::random_hex(8)));
+        let file = dir.join("state/chats.toml");
+        change_chats_in(&file, Path::new("/a.b"), |c| c.trusted = true).unwrap();
+        change_chats_in(&file, Path::new("/a.b"), |c| {
+            c.last.insert("one".into(), "id".into());
+        })
+        .unwrap();
+        change_chats_in(&file, Path::new("/c"), |_| {}).unwrap();
+        let all = all_chats(&file);
+        assert!(all["/a.b"].trusted && !all["/c"].trusted);
+        assert_eq!(all["/a.b"].last["one"], "id");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
