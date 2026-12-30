@@ -241,10 +241,14 @@ fn fits(entry: &Entry, shown: &str) -> bool {
 
 async fn talk(door: Arc<Door>, socket: WebSocket) {
     let (mut to, mut from) = socket.split();
-    let first = tokio::time::timeout(Duration::from_secs(5), from.next()).await;
+    // A page that is only slow is not refused: it connects again by itself.
+    let Ok(first) = tokio::time::timeout(Duration::from_secs(5), from.next()).await else {
+        let _ = to.close().await;
+        return;
+    };
     let open = matches!(
         first,
-        Ok(Some(Ok(Message::Text(text))))
+        Some(Ok(Message::Text(text)))
             if matches!(serde_json::from_str(&text), Ok(First::Key { key }) if fits(&door.entry, &key))
     );
     if !open {

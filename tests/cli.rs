@@ -274,6 +274,8 @@ fn nothing_is_heard_before_the_key() {
         let (seen, closed) = talk(open(), &headers, &first, |_| false);
         assert!(closed && !seen.contains("session"), "{first:?}: {seen}");
         assert_eq!(first.is_empty(), begun.elapsed().as_secs() >= 4);
+        // Only a wrong key is refused. A slow page may try again.
+        assert_eq!(first.is_empty(), !seen.contains("refused"), "{first:?}");
     }
     // The agent says again what it hears. It has heard only this.
     let (seen, _) = talk(open(), &headers, &[&key(&ade.key), &input("late")], |s| {

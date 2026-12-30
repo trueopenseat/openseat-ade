@@ -232,6 +232,21 @@ test('all', parallel, async t => {
       assert.equal((await s.agent('true')).code, 0)
     }),
 
+    it('a page that is too slow with its key tries again', async () => {
+      const s = await start()
+      await s.sees('>')
+      let connections = 0
+      await s.page.routeWebSocket(/\/ws$/, page => {
+        page.connectToServer()
+        // The first time, nothing arrives before the program gives up.
+        if (++connections === 1) page.onMessage(() => {})
+      })
+      await s.page.reload()
+      await s.sees('>')
+      assert.equal(connections, 2)
+      assert.equal((await s.agent('echo back')).out.trim(), 'back')
+    }),
+
     it('the history is found by name, and earlier sessions need a yes', async () => {
       const first = await start()
       await first.sees('>')
