@@ -1,0 +1,53 @@
+# The only workflow. By hand it checks and packages; for a tag it also makes a
+# draft of a release, which a person publishes. A push to a branch starts nothing.
+name: release
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install what the checks need
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+          npm install --global playwright@1.66.1
+          playwright install --with-deps chromium
+          echo "NODE_PATH=$(npm root --global)" >> "$GITHUB_ENV"
+      - run: ./check
+      - run: ./package
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: target/package/
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    if: github.event_name == 'push'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # It may write, so it runs nothing of the repository.
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - run: gh run download "$GITHUB_RUN_ID" --name package
+      - run: gh release create "$TAG" --draft --verify-tag --title "OpenSeat ADE $TAG" --notes '' openseat-ade-*

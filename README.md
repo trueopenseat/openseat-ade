@@ -165,7 +165,7 @@ It runs every check and names the tests it skipped, for example of languages tha
 
 `./package` builds the archive and its checksum in `target/package`, and runs the tests in the browser with exactly that program. It needs the target once: `rustup target add x86_64-unknown-linux-musl`.
 
-The version stands in `Cargo.toml` and in `studio/openseat-ade.toml`. The tag of a release is `v` and that version.
+The version stands in `Cargo.toml` and in `studio/openseat-ade.toml`. A tag `v` and that version starts the only workflow, which checks, packages and makes a **draft** of a release. A person publishes it. Started by hand, the workflow only keeps the archive for some days. Nothing else starts it.
 
 ## Add a function
 
