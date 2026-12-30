@@ -1,0 +1,51 @@
+/* The colours, sizes and basic controls, for the page and for the frame. All
+   other styles take their colours from here. */
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#ffffff, #1b212a);
+  --raised: light-dark(#f0f3f7, #28313d); /* under the pointer, chosen, heads of tables */
+  --ink: light-dark(#1d2733, #e3e8ee);
+  --soft: light-dark(#566375, #a7b2c0); /* text that matters less */
+  --line: light-dark(#d5dbe3, #36414e); /* only divides */
+  --edge: light-dark(#7c899a, #7a899b); /* around controls */
+  --act: light-dark(#1f5fbf, #7db0ff); /* main button, chosen, focus */
+  --on-act: light-dark(#ffffff, #10151c);
+  --ask: light-dark(#fff6dc, #3b3219); /* questions and notices */
+  --bad: light-dark(#a4260f, #ff9d88);
+  --good: light-dark(#2e7d4f, #6cc48f);
+  --shade: light-dark(#1d273366, #00000099); /* over the page, below a dialog */
+  /* The same in both. Agents choose their colours for a dark terminal, and
+     pages and plots theirs for white paper. */
+  --terminal: #14181f;
+  --typing: #7db0ff;
+  --paper: #ffffff;
+  --control: 32px;
+}
+@media (pointer: coarse) { :root { --control: 44px } }
+
+body { margin: 0; font: 15px/1.4 system-ui, sans-serif; color: var(--ink); background: var(--ground) }
+small { font-size: 13px }
+a { color: var(--act) }
+
+button {
+  font: inherit; color: inherit; background: var(--ground); white-space: nowrap;
+  min-width: var(--control); min-height: var(--control); padding: 0 12px;
+  border: 1px solid var(--edge); border-radius: 6px; cursor: pointer; touch-action: manipulation;
+}
+@media (hover: hover) { button:hover:not(:disabled, .main) { background: var(--raised) } }
+button:disabled { opacity: .4; cursor: default }
+/* At most one in each place. */
+button.main { color: var(--on-act); background: var(--act); border-color: var(--act) }
+
+input, textarea:not(.xterm-helper-textarea) {
+  font: inherit; color: inherit; background: var(--ground); min-height: var(--control);
+  padding: calc((var(--control) - 2px - 1.4em) / 2) 10px; border: 1px solid var(--edge); border-radius: 6px;
+}
+/* Below 16px, a phone enlarges the page when the person goes to a field. */
+@media (pointer: coarse) { input, textarea { font-size: 16px } }
+::placeholder { color: var(--soft); opacity: 1 }
+
+dialog { color: inherit; background: var(--ground); border: 1px solid var(--edge); border-radius: 10px; padding: 0 }
+dialog::backdrop { background: var(--shade) }
+::selection { color: var(--on-act); background: var(--act) }
+:focus-visible { outline: 2px solid var(--act); outline-offset: 1px }

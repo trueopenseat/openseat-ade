@@ -25,7 +25,10 @@ const loadPdf = () => pdf ??= (async () => {
   return load('pdf')
 })()
 
-mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' })
+const dark = matchMedia('(prefers-color-scheme: dark)')
+const prepare = () => mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark.matches ? 'dark' : 'default' })
+prepare()
+dark.onchange = prepare // for the next diagram
 let diagrams = 0
 
 const drawers = {
@@ -77,7 +80,7 @@ const drawers = {
         `@@ -1,${body.filter(l => !l.startsWith('+')).length} +1,${body.filter(l => !l.startsWith('-')).length} @@\n`
       text = `--- a/change\n+++ b/change\n${hunk}${lines.join('\n')}\n`
     }
-    into.innerHTML = Diff2Html.html(text, { drawFileList: false, outputFormat: 'line-by-line' })
+    into.innerHTML = Diff2Html.html(text, { drawFileList: false, outputFormat: 'line-by-line', colorScheme: 'auto' })
     if (!into.querySelector('.d2h-ins, .d2h-del, .d2h-file-wrapper')) throw Error('no change was found in it')
   },
   async pdf(into, bytes) {

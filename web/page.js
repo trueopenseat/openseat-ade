@@ -37,16 +37,16 @@ function hear(head, body) {
   if (head.hand) Promise.allSettled(runs).then(() => send({ t: 'got', hand: head.hand }))
 }
 
-const connection = (text, bad) => {
+const connection = (text, state) => {
   $('connection').textContent = text
-  $('connection').className = bad ? 'bad' : ''
+  $('connection').className = state
 }
 
 function stop() {
   const old = socket
   socket = null
   old?.close()
-  connection('Not connected', true)
+  connection('Not connected', 'bad')
 }
 
 export function connect() {
@@ -60,14 +60,14 @@ export function connect() {
   mine.onmessage = e => {
     if (socket !== mine) return
     waitToConnect = 250
-    connection('Connected')
+    connection('Connected', 'good')
     const data = new Uint8Array(e.data)
     const end = data.indexOf(10)
     hear(JSON.parse(new TextDecoder().decode(data.subarray(0, end))), data.slice(end + 1))
   }
   mine.onclose = () => {
     if (socket !== mine) return
-    connection('No connection. Trying again…', true)
+    connection('No connection. Trying again…', 'bad')
     hear({ t: 'closed' })
     setTimeout(() => { if (socket === mine) connect() }, waitToConnect)
     waitToConnect = Math.min(waitToConnect * 2, 5000)

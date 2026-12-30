@@ -1,66 +1,83 @@
-:root { color-scheme: light; --line: #d5dbe3; --ink: #1d2733; --soft: #566375; --act: #1f5fbf; --split: 42% }
+:root { --split: 42%; --keys: 0px }
 * { box-sizing: border-box }
 [hidden] { display: none !important }
-html, body { height: 100%; margin: 0 }
-body { display: flex; flex-direction: column; height: 100dvh; font: 15px/1.4 system-ui, sans-serif; color: var(--ink); background: #fff }
-button { font: inherit; color: inherit; background: #fff; border: 1px solid #a9b5c4; border-radius: 6px; padding: 6px 12px; cursor: pointer }
-button:hover:not(:disabled) { background: #f0f3f7 }
-button:disabled { opacity: .4; cursor: default }
-:focus-visible { outline: 2px solid var(--act); outline-offset: 1px }
-header { display: flex; gap: 14px; align-items: baseline; padding: 8px 14px; border-bottom: 1px solid var(--line); white-space: nowrap }
+html, body { height: 100% }
+body { display: flex; flex-direction: column; height: 100dvh }
+header, #top { display: flex; gap: 8px; align-items: center; min-height: 44px; padding: 4px 12px; border-bottom: 1px solid var(--line) }
+header { gap: 12px; white-space: nowrap }
 header span { color: var(--soft) }
 #folder { overflow: hidden; text-overflow: ellipsis; direction: rtl; min-width: 0 }
-header button { margin-left: auto; padding: 2px 10px }
-#connection.bad { color: #a4260f; font-weight: 600 }
-main { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--split) 7px minmax(0, 1fr) }
+#agent { overflow: hidden; text-overflow: ellipsis; flex: none; max-width: 30% }
+#commands { margin-left: auto; flex: none }
+#connection.good::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--good); vertical-align: 1px }
+#connection.bad { color: var(--bad); font-weight: 600 }
+#question, #notice { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: var(--ask); border-bottom: 1px solid var(--line) }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--split) 7px minmax(0, 1fr); position: relative }
 section { min-width: 0; min-height: 0; display: flex; flex-direction: column }
-#terminal { flex: 1; min-height: 0; background: #14181f; padding: 6px 0 0 8px; overflow: hidden }
-#notice { padding: 8px 14px; background: #fff6dc; border-bottom: 1px solid #ecd999; display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
-#keys { display: none; gap: 5px; padding: 6px 8px 0; overflow-x: auto }
-#keys button { padding: 6px 11px; flex: none }
+#terminal { flex: 1; min-height: 0; color-scheme: dark; background: var(--terminal); padding: 6px 0 0 8px; overflow: hidden }
+/* Where the typing goes. */
+#terminal:focus-within { box-shadow: inset 0 2px var(--typing) }
+#keys { display: none }
 #say { display: flex; gap: 8px; padding: 8px; align-items: flex-end }
-#text { flex: 1; min-width: 0; font: inherit; padding: 7px 10px; border: 1px solid #a9b5c4; border-radius: 6px; resize: none; max-height: 40dvh }
-#divider { cursor: col-resize; border-inline: 1px solid var(--line); background: #f0f3f7; touch-action: none }
-#top { display: flex; gap: 6px; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--line); min-height: 48px }
+#text { flex: 1; min-width: 0; resize: none; max-height: 40dvh }
+/* Narrow to see, but wide to grasp, and mostly beside the bar of the terminal. */
+#divider { cursor: col-resize; border-inline: 1px solid var(--line); background: var(--raised); touch-action: none; position: relative; z-index: 1 }
+#divider::after { content: ''; position: absolute; inset: 0 -8px 0 -3px }
 #title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #view { flex: 1; min-height: 0; position: relative }
 #frame { width: 100%; height: 100%; border: 0; display: block }
-.view { position: absolute; inset: 0; background: #fff }
-#empty { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; color: var(--soft); background: #fff }
-#question { padding: 10px 14px; background: #fff6dc; border-bottom: 1px solid #ecd999; display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
-#finder { width: min(620px, calc(100vw - 24px)); max-width: none; height: min(560px, 80dvh); margin: 8dvh auto auto; padding: 0; border: 1px solid #a9b5c4; border-radius: 10px; box-shadow: 0 12px 40px #1d273340; color: inherit }
+.view { position: absolute; inset: 0; background: var(--ground) }
+#empty { position: absolute; inset: 0; margin: 0; padding: 16px; display: grid; gap: 4px; place-content: center; text-align: center; color: var(--soft); background: var(--ground) }
+#finder { width: min(620px, calc(100vw - 24px)); max-width: none; height: min(560px, 80dvh); max-height: none; margin: 8dvh auto auto }
 #finder[open] { display: flex; flex-direction: column }
-#finder::backdrop { background: #1d273340 }
-#find { font: inherit; margin: 10px; padding: 9px 11px; border: 1px solid #a9b5c4; border-radius: 6px }
-#list { flex: 1; min-height: 0; overflow: auto; padding: 0 10px 10px }
-#list h2 { font-size: 13px; color: var(--soft); margin: 10px 8px 4px }
-#list p { color: var(--soft); margin: 10px 8px }
+#search { display: flex; gap: 8px; padding: 12px }
+#find { flex: 1; min-width: 0 }
+#close { display: none }
+#list { flex: 1; min-height: 0; overflow: auto; padding: 0 12px 12px }
+#list h2 { font-size: 13px; color: var(--soft); margin: 8px 8px 4px }
+#list p { color: var(--soft); margin: 8px }
 .entry { display: flex; border-radius: 6px }
-.entry:hover, .entry.first { background: #f0f3f7 }
-.entry button { border: 0; background: none }
-.entry .name { flex: 1; min-width: 0; display: flex; gap: 10px; text-align: left; padding: 8px }
-.entry .name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.entry:hover, .entry.first { background: var(--raised) }
+.entry button { border: 0; background: none; outline-offset: -2px }
+.entry .name { flex: 1; min-width: 0; display: flex; gap: 12px; align-items: center; text-align: left; padding: 0 8px }
+.entry .name span { overflow: hidden; text-overflow: ellipsis }
 .entry .name small { margin-left: auto; flex: none; color: var(--soft) }
 .entry.now .name span { font-weight: 700 }
+.entry .sure { color: var(--bad); font-weight: 600 }
 #tabs { display: none }
-#cover { position: fixed; inset: 0; background: #1d273380; display: grid; place-items: center; padding: 16px }
-#card { background: #fff; border-radius: 10px; padding: 22px; max-width: 440px; width: 100% }
+#cover { position: fixed; inset: 0; z-index: 2; background: var(--shade); display: grid; place-items: center; padding: 16px }
+#card { background: var(--ground); border: 1px solid var(--edge); border-radius: 10px; padding: 16px; max-width: 440px; width: 100% }
 #card h2 { margin: 0 0 8px; font-size: 18px }
-#card p { margin: 0 0 14px; color: var(--soft) }
-#card button { display: block; width: 100%; margin-top: 8px; text-align: left; padding: 10px 14px }
+#card p { margin: 0 0 12px; color: var(--soft) }
+#card button { display: block; width: 100%; margin-top: 8px; text-align: left; white-space: normal }
 .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 .dragging iframe { pointer-events: none }
+@media (pointer: coarse) { #divider::after { inset-inline: -9px } }
 @media (max-width: 760px) {
-  header { gap: 10px; padding: 7px 10px }
+  :root { --keys: calc(var(--control) + 8px) }
+  header { gap: 8px }
+  header, #top { padding-inline: 8px }
   header b { display: none }
-  main { position: relative; display: block }
+  /* Only the dot; the word is cut off, but still read aloud. */
+  #connection.good { width: 8px; overflow: hidden }
+  /* Trouble needs the room for its words. */
+  header:has(.bad) :is(#folder, #agent) { display: none }
+  #connection.bad { white-space: normal; line-height: 1.2 }
+  main { display: block }
   #divider { display: none }
   /* Hidden, but with a size, so that diagrams are drawn right. */
   section { position: absolute; inset: 0; visibility: hidden }
+  /* The keys have their place always, so that no terminal changes its size with the tab. */
+  #chat { bottom: var(--keys) }
   #main[data-tab=chat] #chat, #main[data-tab=panel] #panel, #main[data-tab=console] #panel { visibility: visible }
-  #keys { display: flex }
-  #text, #find { font-size: 16px }
+  #keys { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; position: absolute; inset: auto 0 0; z-index: 1; height: var(--keys); padding: 0 8px 8px; background: var(--ground) }
+  #main[data-tab=panel] #keys { display: none }
+  #keys button { min-width: 0; padding: 0; font-size: 13px }
+  #ask { width: 7.2em; flex: none; white-space: normal; font-size: 13px; line-height: 1.2 }
+  #finder { width: 100vw; height: 100dvh; margin: 0; border: 0; border-radius: 0 }
+  #close { display: block }
   #tabs { display: flex; border-top: 1px solid var(--line) }
-  #tabs button { flex: 1; border: 0; border-radius: 0; padding: 12px }
+  #tabs button { flex: 1; border: 0; border-radius: 0; min-height: 44px; outline-offset: -2px }
   #tabs button[aria-current=true] { font-weight: 700; box-shadow: inset 0 3px var(--act) }
 }
+@media (max-width: 380px) { #keys button { font-size: 12px } }

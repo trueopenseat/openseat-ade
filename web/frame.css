@@ -1,19 +1,29 @@
-:root { color-scheme: light }
-body { font: 15px/1.5 system-ui, sans-serif; margin: 0; color: #1d2733; overflow-wrap: anywhere }
+/* The variables of diff2html, for its light and its dark form. */
+:root {
+  --d2h-bg-color: var(--ground); --d2h-dark-bg-color: var(--ground);
+  --d2h-dim-color: var(--soft); --d2h-dark-dim-color: var(--soft);
+  --d2h-file-header-bg-color: var(--raised); --d2h-dark-file-header-bg-color: var(--raised);
+  --d2h-change-label-color: var(--soft); --d2h-dark-change-label-color: var(--soft);
+}
+body { line-height: 1.5; overflow-wrap: anywhere }
 #item { padding: 16px }
 #item.page { padding: 0 }
 #item.page iframe { height: 100vh }
 h1 { font-size: 22px } h2 { font-size: 18px } h3 { font-size: 16px }
 img, svg { max-width: 100%; height: auto }
-canvas { display: block; width: 100%; border: 1px solid #d5dbe3; margin-bottom: 8px }
+/* Pictures, and pages of the agent, are often without a ground of their own. */
+img { background: var(--paper) }
+canvas { display: block; width: 100%; border: 1px solid var(--line); margin-bottom: 8px }
 .sheet { position: relative }
 table { border-collapse: collapse }
 .scroll { overflow-x: auto }
-td, th { border: 1px solid #cbd5e1; padding: 5px 10px; text-align: left }
-th { background: #f0f3f7 }
-pre { overflow: auto; background: #f4f6f9; padding: 10px; border-radius: 6px }
-iframe { width: 100%; height: 70vh; border: 0; display: block }
-.problem { color: #a4260f }
+td, th { border: 1px solid var(--line); padding: 4px 12px; text-align: left }
+th { background: var(--raised) }
+pre { overflow: auto; background: var(--raised); padding: 12px; border-radius: 6px }
+pre, code { font-size: 13px }
+iframe { width: 100%; height: 70vh; border: 0; display: block; color-scheme: light; background: var(--paper) }
+.problem { color: var(--bad) }
 .d2h-file-header { height: auto }
-.d2h-code-linenumber { position: static; width: auto }
-.d2h-code-line { padding: 0 8px }
+.d2h-diff-table td { padding: 0; border-block: 0 }
+.d2h-diff-table .d2h-code-linenumber { display: table-cell; position: static; width: 9em; border-block: 0 }
+.d2h-code-line { padding: 0 8px; width: auto }

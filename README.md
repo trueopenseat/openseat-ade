@@ -173,7 +173,7 @@ The program is a small core and a list of modules. The core has the connection t
 
 1. Write `src/modules/NAME.rs` with a `MODULE`. It names only what it has; the rest comes from `Module::NONE`. `src/modules/give.rs` is the smallest one with a command and a part in the page, `src/module.rs` explains each field.
 2. Add `mod NAME;` and `&NAME::MODULE` in `src/modules.rs`.
-3. If it has something in the page, write `web/NAME.js` and `web/NAME.css`. The page loads them by itself. The script imports what it needs from the core: `page.js`, `panel.js`, `terminal.js`, `agent.js` and `finder.js`.
+3. If it has something in the page, write `web/NAME.js` and `web/NAME.css`. The page loads them by itself. The script imports what it needs from the core: `page.js`, `panel.js`, `terminal.js`, `agent.js` and `finder.js`. Colours come only from the variables in `web/theme.css`, which follow light and dark. It also styles plain buttons, fields and dialogs; `class="main"` is for the one button that matters most.
 4. Write `tests/browser/NAME.test.js`.
 
 Four rules keep modules apart:

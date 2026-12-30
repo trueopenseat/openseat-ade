@@ -25,6 +25,9 @@ for (const button of $('keys').children) {
   }
 }
 
+// The typing stays where it is, and the keyboard of a phone open.
+$('keys').onmousedown = e => e.preventDefault()
+
 // The message field
 
 /** The letters on the screen, without spaces and frames, and those near the cursor. */

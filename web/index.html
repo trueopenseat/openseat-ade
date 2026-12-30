@@ -4,6 +4,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
 <title>OpenSeat ADE</title>
 <link rel="stylesheet" href="/xterm.css">
+<link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/chat.css">
 <!-- styles of the modules -->
@@ -25,19 +26,9 @@
     <div id="terminal"></div>
     <div id="talk" role="log" aria-label="Conversation" tabindex="0" hidden></div>
     <div id="working" hidden></div>
-    <div id="keys" aria-label="Keys">
-      <button data-key="up" aria-label="Up">↑</button>
-      <button data-key="down" aria-label="Down">↓</button>
-      <button data-key="left" aria-label="Left">←</button>
-      <button data-key="right" aria-label="Right">→</button>
-      <button data-key="enter">Enter</button>
-      <button data-key="esc">Esc</button>
-      <button data-key="tab">Tab</button>
-      <button data-key="stop">Ctrl-C</button>
-    </div>
     <form id="say">
       <textarea id="text" rows="1" placeholder="Message the agent" aria-label="Message the agent"></textarea>
-      <button id="send">Send</button>
+      <button id="send" class="main">Send</button>
       <button id="halt" type="button" hidden>Stop</button>
     </form>
   </section>
@@ -51,17 +42,30 @@
       <button id="past" title="Everything that was shown and given">History</button>
     </div>
     <div id="view">
-      <p id="empty">What the agent shows appears here.</p>
+      <p id="empty">What the agent shows appears here. <small>Ask for a file, a change or a plot.</small></p>
       <iframe id="frame" sandbox="allow-scripts" title="What the agent shows"></iframe>
     </div>
   </section>
+  <div id="keys" role="group" aria-label="Keys">
+    <button data-key="up" aria-label="Up">↑</button>
+    <button data-key="down" aria-label="Down">↓</button>
+    <button data-key="left" aria-label="Left">←</button>
+    <button data-key="right" aria-label="Right">→</button>
+    <button data-key="enter">Enter</button>
+    <button data-key="esc">Esc</button>
+    <button data-key="tab">Tab</button>
+    <button data-key="stop">Ctrl-C</button>
+  </div>
 </main>
 <nav id="tabs">
   <button data-tab="chat">Chat<span id="waits" hidden> ●<span class="spoken"> waits for your answer</span></span></button>
   <button data-tab="panel">Panel<span id="mark" hidden> ●<span class="spoken"> new</span></span></button>
 </nav>
 <dialog id="finder" aria-label="Find">
-  <input id="find" type="search" aria-label="Find by name" autocomplete="off">
+  <div id="search">
+    <input id="find" type="search" aria-label="Find by name" autocomplete="off">
+    <button id="close">Close</button>
+  </div>
   <div id="list"></div>
 </dialog>
 <div id="cover" hidden><div id="card"></div></div>

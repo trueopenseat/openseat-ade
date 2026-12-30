@@ -63,6 +63,7 @@ pub fn router(door: Arc<Door>) -> Router {
     let frame = Bytes::from(frame(door.app.modules()));
     let mut router = Router::new()
         .route("/", get(async move || html(PAGE_POLICY, page.clone())))
+        .route("/theme.css", file(style, include_str!("../web/theme.css")))
         .route("/app.css", file(style, include_str!("../web/app.css")))
         .route("/chat.css", file(style, include_str!("../web/chat.css")))
         .route(
@@ -175,6 +176,7 @@ fn frame(modules: impl Iterator<Item = &'static Module>) -> String {
     let mut out = String::from("<!doctype html><meta charset=utf-8>");
     out += "<meta name=viewport content='width=device-width,initial-scale=1'>";
     for css in [
+        include_str!("../web/theme.css"),
         include_str!("../web/vendor/diff2html.min.css"),
         include_str!("../web/frame.css"),
     ] {
@@ -293,6 +295,9 @@ mod tests {
         let modules = || MODULES.iter().copied();
         let own = super::page(modules());
         assert!(own.contains("src=\"/consoles.js\"") && own.contains("href=\"/give.css\""));
+        // The variables come before the styles that use them.
+        let at = |href: &str| own.find(href).unwrap();
+        assert!(at("/theme.css") < at("/app.css") && at("/app.css") < at("/give.css"));
         // This one has nothing for the page.
         assert!(!own.contains("/past."));
         assert!(!own.contains("of the modules -->"));

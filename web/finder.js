@@ -19,6 +19,7 @@ export function find(commands) {
 }
 $('past').onclick = () => find(false)
 $('commands').onclick = () => find(true)
+$('close').onclick = () => $('finder').close()
 $('finder').onclick = e => { if (e.target === $('finder')) $('finder').close() }
 
 const isFinderKey = e => e.key === 'F1' ||
