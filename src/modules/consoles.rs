@@ -402,7 +402,7 @@ impl Consoles {
     }
 
     /// `ade run LANG`, with code, or to see what happened.
-    pub(super) async fn run(
+    async fn run(
         self: &Arc<Self>,
         name: &str,
         code: Option<String>,

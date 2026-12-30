@@ -4,7 +4,7 @@ mod browse;
 mod consoles;
 mod data;
 #[cfg(test)]
-mod example;
+pub mod example;
 mod give;
 mod look;
 mod past;

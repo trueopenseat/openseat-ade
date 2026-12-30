@@ -54,7 +54,7 @@ Another command for a language goes into the configuration file (`r`, `py`, `jl`
 command = ["/opt/python/bin/python3"]
 ```
 
-A language is one entry in `src/lang.rs` and one start file in `consoles/`. The comment in `src/lang.rs` says what the start file has to do.
+A language is one entry in `src/modules/consoles/lang.rs` and one start file in `consoles/`. The comment in `lang.rs` says what the start file has to do.
 
 ### The agent's side
 
@@ -99,6 +99,24 @@ cargo build && node --test tests/browser/*.test.js
 ```
 
 The second skips languages that are not installed. It needs Node.js, Python 3, `openssl` and [Playwright](https://playwright.dev) with Chromium. The needed Rust version is in `rust-toolchain.toml`.
+
+## Add a function
+
+The program is a small core and a list of modules. The core has the connection to the page, the agent, the questions to you, and the items that were shown. Everything the agent can do with `ade` is a module.
+
+1. Write `src/modules/NAME.rs` with a `MODULE`. It names only what it has; the rest comes from `Module::NONE`. `src/modules/give.rs` is the smallest one with a command and a part in the page, `src/module.rs` explains each field.
+2. Add `mod NAME;` and `&NAME::MODULE` in `src/modules.rs`.
+3. If it has something in the page, write `web/NAME.js` and `web/NAME.css`. The page loads them by itself. The script imports what it needs from the core: `page.js`, `panel.js`, `terminal.js`, `agent.js` and `finder.js`.
+4. Write `tests/browser/NAME.test.js`.
+
+Four rules keep modules apart:
+
+- A module uses the core and never another module. What two of them need belongs to the core.
+- Its state stands in one lock, taken before the lock of the core. In a debug build, a wrong order is an error with a line number.
+- It changes its state and tells the page under the same lock. When a page connects, it sends everything again.
+- Much data, or many messages, go through `Page::hand`: send the next one when the page has taken the last. Otherwise a slow page loses its connection.
+
+`src/modules/example.rs` is a complete module that exists only for the tests.
 
 ## Licence
 

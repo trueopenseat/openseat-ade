@@ -286,6 +286,22 @@ mod tests {
     use crate::modules::MODULES;
 
     #[test]
+    fn the_page_and_the_frame_carry_each_module_that_has_something() {
+        let modules = || MODULES.iter().copied();
+        let own = super::page(modules());
+        assert!(own.contains("src=\"/consoles.js\"") && own.contains("href=\"/give.css\""));
+        // This one has nothing for the page.
+        assert!(!own.contains("/past."));
+        assert!(!own.contains("of the modules -->"));
+        let example = || modules().chain([&crate::modules::example::MODULE]);
+        let more = super::page(example());
+        let script = more.find("src=\"/example.js\"").unwrap();
+        assert!(script < more.find("src=\"/start.js\"").unwrap());
+        assert!(more.contains("href=\"/example.css\""));
+        assert!(super::frame(example()).ends_with("<script>// for the frame</script>"));
+    }
+
+    #[test]
     fn nothing_inlined_ends_its_script_early() {
         let own = MODULES.iter().map(|m| m.frame);
         for js in [
