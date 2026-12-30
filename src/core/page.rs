@@ -108,7 +108,6 @@ impl Page {
     /// For much or for often: the answer comes when the page has taken the
     /// message. Send the next one then. It fails when the page goes, or
     /// another takes over; that one gets a call of `attach`.
-    #[allow(dead_code, reason = "for modules to come")]
     pub fn hand(&self, mut head: Value, body: &[u8]) -> oneshot::Receiver<()> {
         let (tell, wait) = oneshot::channel();
         let mut s = self.inner.lock();

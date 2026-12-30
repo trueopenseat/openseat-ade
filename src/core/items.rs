@@ -74,14 +74,12 @@ impl Items {
     }
 
     /// Puts what a module has made with `addView` in the page on top.
-    #[allow(dead_code, reason = "for modules to come")]
     pub fn show_view(&mut self, name: &'static str, module: Arc<dyn Running>) {
         self.view = Some((name, module));
         self.tell_top();
     }
 
     /// Takes it away again, if it is on top. The item below appears.
-    #[allow(dead_code, reason = "for modules to come")]
     pub fn hide_view(&mut self, name: &str) {
         if self.view.take_if(|(n, _)| *n == name).is_some() {
             self.tell_top();

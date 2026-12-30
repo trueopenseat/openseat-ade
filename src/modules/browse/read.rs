@@ -73,6 +73,9 @@ struct Reader<'a> {
     nodes: HashMap<&'a str, &'a Value>,
     lines: Vec<(String, bool)>,
     line: String,
+    /// The line may end here. Around a word in a line the text has spaces,
+    /// and at the edge of a block it has none.
+    edge: bool,
     controls: Vec<Control>,
 }
 
@@ -85,6 +88,7 @@ pub fn read(tree: &Value, all: bool) -> Text {
             .collect(),
         lines: vec![],
         line: String::new(),
+        edge: false,
         controls: vec![],
     };
     if let Some(root) = nodes.first() {
@@ -129,7 +133,16 @@ impl<'a> Reader<'a> {
             .collect()
     }
 
+    fn add(&mut self, text: &str) {
+        let edge = std::mem::take(&mut self.edge);
+        if edge && !self.line.ends_with(' ') && !text.starts_with(' ') {
+            self.end_line();
+        }
+        self.line += text;
+    }
+
     fn end_line(&mut self) {
+        self.edge = false;
         let line = std::mem::take(&mut self.line);
         if !line.trim().is_empty() {
             self.lines.push((line.trim().into(), false));
@@ -163,18 +176,18 @@ impl<'a> Reader<'a> {
                     if i > 0 {
                         self.end_line();
                     }
-                    self.line += &one_line(piece);
+                    self.add(&one_line(piece));
                 }
                 return;
             }
             "ListMarker" => {
-                self.line += &one_line(text(node, "name"));
+                self.add(&one_line(text(node, "name")));
                 return;
             }
             "image" | "img" => {
                 let name = text(node, "name");
                 if !name.is_empty() {
-                    self.line += &format!("(picture: {})", short(&one_line(name), 200));
+                    self.add(&format!("(picture: {})", short(&one_line(name), 200)));
                 }
                 true
             }
@@ -191,6 +204,14 @@ impl<'a> Reader<'a> {
             }
             "" | "emphasis" | "strong" | "code" | "mark" | "time" | "deletion" | "insertion"
             | "subscript" | "superscript" | "LabelText" | "Abbr" => true,
+            "generic" => {
+                self.edge = true;
+                for child in self.children(node) {
+                    self.walk(child, depth + 1);
+                }
+                self.edge = true;
+                return;
+            }
             _ => false,
         };
         if !inline {
@@ -321,12 +342,22 @@ mod tests {
             node(12, "cell", "b", &[13]),
             node(13, "StaticText", "b", &[]),
             node(14, "image", "A dog", &[]),
+            // A word with a name in the page looks like a block. Only the space tells.
+            node(20, "paragraph", "", &[21, 22, 24]),
+            node(21, "StaticText", "Sum ", &[]),
+            node(22, "generic", "", &[23]),
+            node(23, "StaticText", "7", &[]),
+            node(24, "StaticText", " in all", &[]),
+            node(25, "generic", "", &[26]),
+            node(26, "StaticText", "one", &[]),
+            node(27, "generic", "", &[28]),
+            node(28, "StaticText", "two", &[]),
             node(15, "Iframe", "", &[]),
         ]);
         let read = read(&tree, false);
         assert_eq!(
             read.text,
-            "Shop\nTotal 40.00 EUR\na | b\n(picture: A dog)\n(a frame, which only the user can see)"
+            "Shop\nTotal 40.00 EUR\na | b\n(picture: A dog)\nSum 7 in all\none\ntwo\n(a frame, which only the user can see)"
         );
         assert!(!read.cut && read.controls.is_empty());
     }

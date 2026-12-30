@@ -11,6 +11,7 @@ mod show;
 
 use crate::module::Module;
 
+pub use browse::Settings as BrowserSettings;
 pub use consoles::Settings as ConsoleSettings;
 
 /// In the order of the help text and of the commands in the page.

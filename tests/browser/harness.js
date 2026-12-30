@@ -53,8 +53,8 @@ async function front(home, socket) {
   }
 }
 
-/** `config` is text for the end of the configuration file. */
-async function start({ studio, agent = 'paste', width = 1280, height = 800, touch = false, args, home, console = {}, config: more = '' } = {}) {
+/** `config` is text for the end of the configuration file, `env` goes to the program. */
+async function start({ studio, agent = 'paste', width = 1280, height = 800, touch = false, args, home, console = {}, config: more = '', env = {} } = {}) {
   home ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ade-test-home-'))
   const work = path.join(home, 'work')
   fs.mkdirSync(work, { recursive: true })
@@ -63,7 +63,7 @@ async function start({ studio, agent = 'paste', width = 1280, height = 800, touc
   const socket = path.join(home, 'ade.sock')
   const onSocket = studio ? ['--socket', socket] : []
   const child = spawn(program, args ?? [work, '--agent', agent, '--config', path.join(home, 'config.toml'), ...onSocket], {
-    env: { ...process.env, HOME: home, XDG_STATE_HOME: '', XDG_CONFIG_HOME: '' },
+    env: { ...process.env, HOME: home, XDG_STATE_HOME: '', XDG_CONFIG_HOME: '', ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   const s = { child, home, work, socket }
@@ -134,7 +134,7 @@ async function start({ studio, agent = 'paste', width = 1280, height = 800, touc
 
 /** Ends one session as Ctrl-C does. */
 async function end(s) {
-  if (s.child.exitCode !== null) return
+  if (s.child.exitCode !== null || s.child.signalCode) return
   const gone = new Promise(done => s.child.on('exit', done))
   s.child.kill('SIGINT')
   // A console at work asks for a second one.

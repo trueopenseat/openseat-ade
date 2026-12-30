@@ -1,7 +1,7 @@
 //! The configuration file, and what is remembered for each folder.
 
 use crate::core::private;
-use crate::modules::ConsoleSettings;
+use crate::modules::{BrowserSettings, ConsoleSettings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -36,6 +36,8 @@ struct File {
     agent: BTreeMap<String, Agent>,
     #[serde(default)]
     console: ConsoleSettings,
+    #[serde(default)]
+    browser: BrowserSettings,
 }
 
 pub type Agents = BTreeMap<String, Agent>;
@@ -44,6 +46,7 @@ pub type Agents = BTreeMap<String, Agent>;
 pub struct Config {
     pub agents: Agents,
     pub console: ConsoleSettings,
+    pub browser: BrowserSettings,
 }
 
 fn words(list: &[&str]) -> Vec<String> {
@@ -95,6 +98,7 @@ pub fn read(file: Option<&Path>) -> Result<Config, String> {
     Ok(Config {
         agents: all,
         console: own.console,
+        browser: own.browser,
     })
 }
 
@@ -113,9 +117,11 @@ fn parse(text: &str) -> Result<Config, String> {
     }
     // A module checks its own table.
     file.console.check()?;
+    file.browser.check()?;
     Ok(Config {
         agents: file.agent,
         console: file.console,
+        browser: file.browser,
     })
 }
 
@@ -246,6 +252,8 @@ mod tests {
         assert!(empty.contains("agent.mine"), "{empty}");
         let none = parse("[console.cobol]\ncommand = [\"x\"]").unwrap_err();
         assert!(none.contains("cobol"), "{none}");
+        let browser = parse("[browser]\ncommand = []").unwrap_err();
+        assert!(browser.contains("browser"), "{browser}");
     }
 
     #[test]
