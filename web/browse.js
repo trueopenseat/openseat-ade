@@ -17,8 +17,10 @@ web.setAttribute('role', 'application')
 web.setAttribute('aria-label', 'Page in the browser')
 const room = make('div', { id: 'web-room' }, web)
 
-const question = make('div', { id: 'web-question', hidden: true })
+const question = make('form', { id: 'web-question', hidden: true })
 question.setAttribute('role', 'alert')
+const refused = make('small', { id: 'web-refused', hidden: true, textContent: 'Only http and https addresses can be opened, such as example.com.' })
+refused.setAttribute('role', 'status')
 const list = make('div', { id: 'web-list', hidden: true })
 
 // On a phone nothing else brings up the keyboard.
@@ -29,7 +31,7 @@ const erase = button('⌫', () => press('Backspace', 8))
 erase.setAttribute('aria-label', 'Delete a letter')
 const typing = make('form', { id: 'web-typing' }, text, erase, enter)
 
-addView('browse', 'Browser', make('div', { id: 'browse' }, bar, question, room, list, typing,
+addView('browse', 'Browser', make('div', { id: 'browse' }, bar, refused, question, room, list, typing,
   make('small', { id: 'web-hint', textContent: 'The agent can read what you type here.' })))
 
 const again = button('Browser', () => say('show'))
@@ -41,6 +43,7 @@ $('past').before(again)
 
 let open = false
 let onTop = false
+let asked = '' // what is asked now, so that a half-written answer stays
 const drawAgain = () => { again.hidden = !open || onTop }
 
 on('top', head => {
@@ -52,13 +55,7 @@ on('browse', head => {
   drawAgain()
   if (document.activeElement !== address) address.value = head.url === 'about:blank' ? '' : head.url ?? ''
 
-  const asks = head.question
-  question.hidden = !asks
-  const answer = (label, yes) => button(label, () => say('answer', { yes }))
-  question.replaceChildren(...!asks ? [] : [
-    make('span', { textContent: `The page asks: ${asks.text}` }),
-    ...asks.choice ? [answer('Yes', true), answer('No', false)] : [answer('OK', true)],
-  ])
+  ask(head)
 
   const choices = head.list
   list.hidden = !choices
@@ -70,6 +67,30 @@ on('browse', head => {
   }), ...!choices ? [] : [button('Cancel', () => say('choose', { at: null }))])
   if (choices) (list.querySelector('[aria-current=true]') ?? list.lastChild).focus()
 })
+
+/** What the page asks, or that it has crashed. */
+function ask({ question: asks, crashed, url }) {
+  const now = JSON.stringify([asks, crashed && url])
+  if (now === asked) return
+  asked = now
+  question.hidden = !asks && !crashed
+  if (crashed) {
+    question.onsubmit = e => { e.preventDefault(); say('go', { url }) }
+    question.replaceChildren(make('span', { textContent: 'The page has crashed.' }),
+      make('button', { textContent: 'Open it again' }))
+  } else if (asks) {
+    const field = make('input', { type: 'text', value: asks.suggestion ?? '', autocomplete: 'off' })
+    field.setAttribute('aria-label', 'Answer')
+    question.onsubmit = e => { e.preventDefault(); say('answer', { yes: true, text: field.value }) }
+    question.replaceChildren(make('span', { textContent: `The page asks: ${asks.text}` }),
+      ...asks.suggestion == null ? [] : [field],
+      make('button', { textContent: asks.choice ? 'Yes' : 'OK' }),
+      ...asks.choice ? [button('No', () => say('answer', { yes: false }))] : [])
+  } else question.replaceChildren()
+}
+
+on('browse-refused', () => { refused.hidden = false })
+address.oninput = () => { refused.hidden = true }
 
 let size = { width: 1, height: 1 } // of the page, in its own pixels
 on('browse-picture', async (head, body) => {
@@ -103,6 +124,7 @@ on('open', tellRoom)
 
 bar.onsubmit = e => {
   e.preventDefault()
+  refused.hidden = true
   say('go', { url: address.value })
   web.focus()
 }

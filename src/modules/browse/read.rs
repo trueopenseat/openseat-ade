@@ -9,6 +9,8 @@ use std::collections::HashMap;
 /// So much of a page goes into one answer, unless the agent wants all of it.
 const LETTERS: usize = 4000;
 const CONTROLS: usize = 200;
+/// So many parts of a page are asked for at once.
+const PARTS: usize = 100;
 
 /// Something that can be clicked or filled in.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,6 +27,51 @@ pub struct Text {
     pub controls: Vec<Control>,
     /// Whether something is missing.
     pub cut: bool,
+    /// The nodes whose children are needed to go on.
+    pub missing: Vec<String>,
+}
+
+/// What is known of a page. A long one is fetched only as far as it is read.
+pub struct Tree {
+    root: String,
+    nodes: HashMap<String, Value>,
+}
+
+impl Tree {
+    /// The first node is the page itself.
+    pub fn new(nodes: Vec<Value>) -> Tree {
+        let mut tree = Tree {
+            root: String::new(),
+            nodes: HashMap::new(),
+        };
+        tree.root = nodes.first().map(id).unwrap_or_default();
+        tree.add(nodes);
+        tree
+    }
+
+    fn add(&mut self, nodes: Vec<Value>) {
+        self.nodes.extend(nodes.into_iter().map(|n| (id(&n), n)));
+    }
+
+    /// Adds what stands below a node. The page may have changed since the
+    /// node came, so what it said about its children no longer counts.
+    pub fn fill(&mut self, parent: &str, nodes: Vec<Value>) {
+        let children = nodes.iter().filter(|n| n["parentId"] == parent);
+        let children: Vec<_> = children.map(|n| n["nodeId"].clone()).collect();
+        self.add(nodes);
+        if let Some(parent) = self.nodes.get_mut(parent) {
+            parent["childIds"] = children.into();
+        }
+    }
+
+    pub fn title(&self) -> String {
+        let root = self.nodes.get(&self.root);
+        one_line(root.map_or("", |root| text(root, "name")))
+    }
+}
+
+fn id(node: &Value) -> String {
+    node["nodeId"].as_str().unwrap_or_default().into()
 }
 
 /// The tree is not deeper than this for us.
@@ -69,8 +116,19 @@ pub fn control(node: &Value) -> Option<Control> {
     })
 }
 
+/// Whether a control is one of those that the agent reads. What another one
+/// holds is not. The nodes go from the control up to the page.
+pub fn is_read(nodes: &[Value]) -> bool {
+    nodes
+        .windows(2)
+        .all(|pair| control(&pair[1]).is_none() || text(&pair[0], "role") == "group")
+}
+
 struct Reader<'a> {
-    nodes: HashMap<&'a str, &'a Value>,
+    nodes: &'a HashMap<String, Value>,
+    missing: Vec<String>,
+    /// So many lines stand before the first gap.
+    whole: usize,
     lines: Vec<(String, bool)>,
     line: String,
     /// The line may end here. Around a word in a line the text has spaces,
@@ -79,27 +137,33 @@ struct Reader<'a> {
     controls: Vec<Control>,
 }
 
-pub fn read(tree: &Value, all: bool) -> Text {
-    let nodes = tree["nodes"].as_array().map_or(&[][..], Vec::as_slice);
+/// The page, or its beginning. With `all`, the tree has all that there is.
+pub fn read(tree: &Tree, all: bool) -> Text {
     let mut reader = Reader {
-        nodes: nodes
-            .iter()
-            .filter_map(|n| Some((n["nodeId"].as_str()?, n)))
-            .collect(),
+        nodes: &tree.nodes,
+        missing: vec![],
+        whole: usize::MAX,
         lines: vec![],
         line: String::new(),
         edge: false,
         controls: vec![],
     };
-    if let Some(root) = nodes.first() {
+    if let Some(root) = tree.nodes.get(&tree.root) {
         reader.walk(root, 0);
         reader.end_line();
     }
     let Reader {
-        lines,
+        mut lines,
         mut controls,
+        mut missing,
+        whole,
         ..
     } = reader;
+    if all {
+        missing.clear();
+    } else {
+        lines.truncate(whole);
+    }
 
     let (mut out, mut left, mut known) = (vec![], LETTERS, 0);
     for (line, is_control) in lines {
@@ -113,24 +177,32 @@ pub fn read(tree: &Value, all: bool) -> Text {
                 text: out.join("\n"),
                 controls,
                 cut: true,
+                missing: vec![],
             };
         }
         left = left.saturating_sub(long);
         known += usize::from(is_control);
         out.push(line);
     }
+    controls.truncate(known);
     Text {
         text: out.join("\n"),
         controls,
-        cut: false,
+        cut: !missing.is_empty(),
+        missing,
     }
 }
 
 impl<'a> Reader<'a> {
-    fn children(&self, node: &'a Value) -> Vec<&'a Value> {
-        let ids = node["childIds"].as_array().into_iter().flatten();
-        ids.filter_map(|id| self.nodes.get(id.as_str()?).copied())
-            .collect()
+    fn children(&mut self, node: &'a Value) -> Vec<&'a Value> {
+        let ids = node["childIds"].as_array().map_or(&[][..], Vec::as_slice);
+        let nodes = ids.iter().filter_map(|id| self.nodes.get(id.as_str()?));
+        let nodes: Vec<_> = nodes.collect();
+        if nodes.len() < ids.len() && !self.missing.contains(&id(node)) {
+            self.whole = self.whole.min(self.lines.len());
+            self.missing.push(id(node));
+        }
+        nodes
     }
 
     fn add(&mut self, text: &str) {
@@ -150,7 +222,7 @@ impl<'a> Reader<'a> {
     }
 
     fn walk(&mut self, node: &'a Value, depth: usize) {
-        if depth > DEEP {
+        if depth > DEEP || self.missing.len() >= PARTS {
             return;
         }
         if let Some(control) = control(node) {
@@ -225,7 +297,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn describe(&self, node: &'a Value, control: &Control) -> String {
+    fn describe(&mut self, node: &'a Value, control: &Control) -> String {
         let number = self.controls.len() + 1;
         let name = short(&control.name, 200);
         let mut line = format!("[{number}] {} \"{name}\"", control.role);
@@ -263,14 +335,14 @@ impl<'a> Reader<'a> {
     }
 
     /// What a closed list offers.
-    fn choices(&self, node: &'a Value) -> Vec<String> {
-        let popup = self.children(node).into_iter();
-        let popup = popup.filter(|n| text(n, "role") == "MenuListPopup");
-        let options = popup.flat_map(|n| self.options(n, 0));
+    fn choices(&mut self, node: &'a Value) -> Vec<String> {
+        let mut popup = self.children(node);
+        popup.retain(|n| text(n, "role") == "MenuListPopup");
+        let options = popup.into_iter().flat_map(|n| self.options(n, 0));
         options.collect()
     }
 
-    fn options(&self, node: &'a Value, depth: usize) -> Vec<String> {
+    fn options(&mut self, node: &'a Value, depth: usize) -> Vec<String> {
         // A group of choices stands between.
         if depth > 3 {
             return vec![];
@@ -307,7 +379,7 @@ mod tests {
         node
     }
 
-    fn page(nodes: &[Value]) -> Value {
+    fn page(nodes: &[Value]) -> Tree {
         let ids = nodes
             .iter()
             .map(|n| n["backendDOMNodeId"].as_u64().unwrap() as u32);
@@ -320,8 +392,7 @@ mod tests {
             .filter(|id| !inner.contains(&&json!(id.to_string())))
             .collect();
         let root = node(1000, "RootWebArea", "Shop", &top);
-        let all = [&[root], nodes].concat();
-        json!({"nodes": all})
+        Tree::new([&[root], nodes].concat())
     }
 
     #[test]
@@ -414,7 +485,57 @@ mod tests {
 
     #[test]
     fn a_tree_with_a_circle_has_an_end() {
-        let tree = json!({"nodes": [node(1, "generic", "", &[2]), node(2, "generic", "", &[1])]});
+        let tree = Tree::new(vec![
+            node(1, "generic", "", &[2]),
+            node(2, "generic", "", &[1]),
+        ]);
         assert_eq!(read(&tree, false).text, "");
+    }
+
+    #[test]
+    fn a_page_is_fetched_only_as_far_as_it_is_read() {
+        let below = |parent: &str, mut child: Value| {
+            child["parentId"] = parent.into();
+            child
+        };
+        let rows: Vec<_> = (1..=5000).collect();
+        let mut tree = Tree::new(vec![node(0, "RootWebArea", "Long", &rows)]);
+        assert_eq!(read(&tree, false).missing, ["0"]);
+        let children = rows.iter().map(|i| {
+            let row = node(*i, "paragraph", "", &[i + 10000]);
+            below("0", row)
+        });
+        tree.fill("0", children.collect());
+        let mut asked = 0;
+        let read = loop {
+            let read = read(&tree, false);
+            if read.missing.is_empty() {
+                break read;
+            }
+            // What is there already is a true beginning.
+            assert!(read.cut);
+            for id in read.missing {
+                asked += 1;
+                // This one has gone in the meantime.
+                let text = node(0, "StaticText", "x".repeat(99).as_str(), &[]);
+                let mut text = below(&id, text);
+                text["nodeId"] = format!("text {id}").into();
+                tree.fill(&id, if id == "2" { vec![] } else { vec![text] });
+            }
+        };
+        assert!(read.cut && asked <= PARTS, "{asked}");
+        assert_eq!(read.text.lines().count(), 40);
+    }
+
+    #[test]
+    fn what_a_control_holds_is_not_read() {
+        let (page, list) = (
+            node(1, "RootWebArea", "", &[]),
+            node(2, "combobox", "", &[]),
+        );
+        let (option, group) = (node(3, "option", "M", &[]), node(4, "group", "", &[]));
+        assert!(is_read(&[option.clone(), page.clone()]));
+        assert!(!is_read(&[option.clone(), list.clone(), page.clone()]));
+        assert!(is_read(&[option, group, list, page]));
     }
 }

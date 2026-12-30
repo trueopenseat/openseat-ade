@@ -1,11 +1,13 @@
 //! What the agent does in the browser, and what it hears about the page.
 
-use super::read::Control;
+use super::read::{Control, Text, Tree};
 use super::*;
 use crate::text::{one_line, short};
 
 /// How long a page may take to be ready.
 const LOADS: Duration = Duration::from_secs(20);
+/// How long the parts of a page are asked for. Then what is there must do.
+const READS: Duration = Duration::from_secs(5);
 const STARTS: Duration = Duration::from_secs(15);
 /// The agent keeps still for so long after the person did something.
 const IN_USE: Duration = Duration::from_secs(2);
@@ -41,7 +43,7 @@ impl Browse {
         {
             let s = self.state.lock();
             if s.browser.is_none() {
-                return Err(no(if s.trouble.is_none() { NONE } else { ENDED }));
+                return Err(no(s.none()));
             }
         }
         let reads = matches!(wish, Wish::Read { .. });
@@ -55,17 +57,26 @@ impl Browse {
             return Ok(Answer::new(0, "The browser is closed."));
         }
         let session = self.session()?;
-        let asked = {
-            let s = self.state.lock();
-            s.browser.as_ref().and_then(|b| b.question(&session))
+        let answers = matches!(wish, Wish::Yes { .. } | Wish::No);
+        let suggestion = {
+            let mut s = self.state.lock();
+            let browser = s.browser.as_mut().ok_or_else(|| no(CLOSED))?;
+            let method = if answers { ANSWERS } else { "" };
+            if let Some(why) = browser.hindered(&session, method) {
+                return Err(no(why));
+            }
+            let question = browser.tab().and_then(|t| t.question.as_ref());
+            if answers && question.is_none() {
+                return Err(no("the page asks nothing."));
+            }
+            question.and_then(|q| q.suggestion.clone())
         };
-        let all = matches!(wish, Wish::Read { all: true });
-        match (&asked, &wish) {
-            (Some(_), Wish::Yes | Wish::No) => {}
-            (Some(question), _) => return Err(no(question)),
-            (None, Wish::Yes | Wish::No) => return Err(no("the page asks nothing.")),
-            _ => {}
+        if matches!(wish, Wish::Yes { text: Some(_) }) && suggestion.is_none() {
+            return Err(no(
+                "the page does not ask for a text. Use \"ade browse yes\".",
+            ));
         }
+        let all = matches!(wish, Wish::Read { all: true });
         if !reads {
             self.show();
         }
@@ -84,8 +95,12 @@ impl Browse {
                 Ok(false) => Err(no("there is no page before this one.")),
                 Err(answer) => Err(answer),
             },
-            Wish::Yes | Wish::No => {
-                let how = json!({"accept": matches!(wish, Wish::Yes)});
+            Wish::Yes { .. } | Wish::No => {
+                let text = match &wish {
+                    Wish::Yes { text: Some(text) } => text.clone(),
+                    _ => suggestion.unwrap_or_default(),
+                };
+                let how = json!({"accept": !matches!(wish, Wish::No), "promptText": text});
                 let reply = self.call(&session, ANSWERS, how, until);
                 match reply.await {
                     // The person was faster.
@@ -119,6 +134,9 @@ impl Browse {
                 Ok(session) => break session,
                 Err(_) if self.state.lock().browser.is_none() => {
                     let s = self.state.lock();
+                    if s.closed {
+                        return Err(no(CLOSED));
+                    }
                     let why = short(&one_line(s.trouble.as_deref().unwrap_or_default()), 500);
                     let why = why.trim_end_matches('.');
                     return Err(no(format!("the browser did not start: {why}.")));
@@ -147,7 +165,7 @@ impl Browse {
                 let text = "Still loading. Use \"ade browse read\" in a moment.";
                 return Ok(Answer::new(0, text));
             }
-            Ok(reply) => reply.unwrap_or_else(|_| Err(Failed::Stopped(ENDED.into()))),
+            Ok(reply) => reply.unwrap_or_else(|_| Err(self.gone())),
         };
         let went = reply.map_err(|failed| match failed {
             Failed::Refused => Answer::new(2, "this is no valid address."),
@@ -158,6 +176,12 @@ impl Browse {
         if !error.is_empty() && error != "net::ERR_ABORTED" {
             let error = error.trim_start_matches("net::");
             return Err(no(format!("the page did not open: {error}.")));
+        }
+        if error.is_empty()
+            && let Some(tab) = self.state.lock().browser.as_mut().and_then(Browser::tab)
+        {
+            // The news about it may come later.
+            tab.crashed = false;
         }
         self.report(false, until).await
     }
@@ -173,7 +197,8 @@ impl Browse {
     /// The page that is shown now. A command keeps to it.
     pub(super) fn session(&self) -> Result<String, Answer> {
         let mut s = self.state.lock();
-        let browser = s.browser.as_mut().ok_or_else(|| no(ENDED))?;
+        let none = s.none();
+        let browser = s.browser.as_mut().ok_or_else(|| no(none))?;
         let tab = browser.tab().ok_or_else(|| no(NONE))?;
         Ok(tab.session.clone())
     }
@@ -184,11 +209,9 @@ impl Browse {
             return oneshot::channel().1;
         };
         // The page stands still while it asks, and would not answer.
-        if let Some(question) = browser.question(session)
-            && method != ANSWERS
-        {
+        if let Some(why) = browser.hindered(session, method) {
             let (tell, wait) = oneshot::channel();
-            let _ = tell.send(Err(Failed::Stopped(question)));
+            let _ = tell.send(Err(Failed::Stopped(why)));
             return wait;
         }
         browser.order(session, method, params)
@@ -201,14 +224,41 @@ impl Browse {
         params: Value,
         until: Instant,
     ) -> Reply {
-        let until = until.min(Instant::now() + REACTS);
-        let stopped = |why: &str| Err(Failed::Stopped(why.into()));
         let reply = self.order(session, method, params);
+        self.wait(reply, until).await
+    }
+
+    async fn wait(&self, reply: oneshot::Receiver<Reply>, until: Instant) -> Reply {
+        let until = until.min(Instant::now() + REACTS);
         match tokio::time::timeout_at(until, reply).await {
-            Ok(Ok(reply)) => reply,
-            Ok(Err(_)) => stopped(ENDED),
-            Err(_) => stopped("the page does not react. \"ade browse URL\" opens another one."),
+            Ok(reply) => reply.unwrap_or_else(|_| Err(self.gone())),
+            Err(_) => Err(Failed::Stopped(
+                "the page does not react. \"ade browse URL\" opens another one.".into(),
+            )),
         }
+    }
+
+    /// An order for which the browser goes through the whole page. A long one
+    /// needs its time.
+    async fn whole(
+        &self,
+        session: &str,
+        method: &str,
+        params: Value,
+        until: Instant,
+    ) -> Result<Vec<Value>, Answer> {
+        let until = until.min(Instant::now() + LOADS);
+        let reply = self.order(session, method, params);
+        let reply = tokio::time::timeout_at(until, reply).await;
+        let reply = reply.map_err(|_| no(TOO_LONG))?;
+        Ok(nodes(or_changed(
+            reply.unwrap_or_else(|_| Err(self.gone())),
+        )?))
+    }
+
+    /// Why nobody answers any more.
+    fn gone(&self) -> Failed {
+        Failed::Stopped(self.state.lock().none().into())
     }
 
     /// Runs one of the functions above on an element.
@@ -247,21 +297,102 @@ impl Browse {
                 _ => Err(no(CHANGED)),
             };
         }
-        let tree = self.tree(session, until).await?;
-        let mut found = read::read(&tree, true).controls;
-        found.retain(|c| c.name == what);
-        match found.len() {
-            1 => Ok(found.remove(0)),
-            0 => Err(no(
-                "there is no control with this name. \"ade browse read\" shows them.",
-            )),
-            _ => Err(no("several controls have this name. Use a number.")),
-        }
+        let _one = self.reads.lock().await;
+        self.switch(session, true, until).await?;
+        let found = self.named(session, what, until).await;
+        let _ = self.switch(session, false, until).await;
+        found
     }
 
-    async fn tree(&self, session: &str, until: Instant) -> Result<Value, Answer> {
-        let tree = self.call(session, "Accessibility.getFullAXTree", json!({}), until);
-        or_changed(tree.await)
+    /// The only control with this name.
+    async fn named(&self, session: &str, what: &str, until: Instant) -> Result<Control, Answer> {
+        let page = self.call(session, "DOM.getDocument", json!({"depth": 0}), until);
+        let page = or_changed(page.await)?;
+        let which = json!({"backendNodeId": page["root"]["backendNodeId"], "accessibleName": what});
+        let query = self.whole(session, "Accessibility.queryAXTree", which, until);
+        let mut found = vec![];
+        for control in query.await?.iter().filter_map(read::control) {
+            let node = json!({"backendNodeId": control.node});
+            let above = self.call(session, "Accessibility.getAXNodeAndAncestors", node, until);
+            match above.await {
+                Ok(above) => {
+                    if control.name == what && read::is_read(&nodes(above)) {
+                        found.push(control);
+                    }
+                }
+                // It has gone in the meantime.
+                Err(Failed::Refused) => {}
+                Err(failed) => return Err(why(failed)),
+            }
+            if found.len() > 1 {
+                return Err(no("several controls have this name. Use a number."));
+            }
+        }
+        found.pop().ok_or_else(|| {
+            no("there is no control with this name. \"ade browse read\" shows them.")
+        })
+    }
+
+    /// The parts of a page can be asked for only while this is on. It slows
+    /// the page down, so it is on only for a moment.
+    async fn switch(&self, session: &str, on: bool, until: Instant) -> Result<(), Answer> {
+        let how = if on { "enable" } else { "disable" };
+        let method = format!("Accessibility.{how}");
+        let reply = self.call(session, &method, json!({}), until);
+        or_changed(reply.await).map(drop)
+    }
+
+    /// The page itself, without what stands in it.
+    async fn root(&self, session: &str, until: Instant) -> Result<Value, Answer> {
+        let root = self.call(session, "Accessibility.getRootAXNode", json!({}), until);
+        Ok(or_changed(root.await)?["node"].take())
+    }
+
+    /// The beginning of a page, however long the page is.
+    async fn beginning(&self, session: &str, until: Instant) -> Result<(String, Text), Answer> {
+        let enough = until.min(Instant::now() + READS);
+        let mut root = self.root(session, until).await?;
+        loop {
+            let id = root["nodeId"].clone();
+            let mut tree = Tree::new(vec![root]);
+            let mut text = read::read(&tree, false);
+            let mut torn = false;
+            while !text.missing.is_empty() && Instant::now() < enough {
+                let parts = text.missing.into_iter().map(|id| {
+                    let which = json!({"id": id});
+                    let part = self.order(session, "Accessibility.getChildAXNodes", which);
+                    (id, part)
+                });
+                for (id, part) in parts.collect::<Vec<_>>() {
+                    match self.wait(part, until).await {
+                        Ok(part) => tree.fill(&id, nodes(part)),
+                        // It has gone in the meantime.
+                        Err(Failed::Refused) => {
+                            torn = true;
+                            tree.fill(&id, vec![]);
+                        }
+                        Err(failed) => return Err(why(failed)),
+                    }
+                }
+                text = read::read(&tree, false);
+            }
+            if torn {
+                // A page that moves so much has to be taken in one piece.
+                let all = self.call(session, "Accessibility.getFullAXTree", json!({}), until);
+                if let Ok(all) = all.await {
+                    tree = Tree::new(nodes(all));
+                    text = read::read(&tree, false);
+                }
+            }
+            // Another page may have come while this one was read.
+            root = self.root(session, until).await?;
+            if root["nodeId"] == id {
+                return Ok((tree.title(), text));
+            }
+            if Instant::now() > enough {
+                return Err(no(CHANGED));
+            }
+        }
     }
 
     async fn click(&self, session: &str, control: &Control, until: Instant) -> Result<(), Answer> {
@@ -379,11 +510,13 @@ impl Browse {
         let quiet = loop {
             {
                 let mut s = self.state.lock();
-                let browser = s.browser.as_mut().ok_or_else(|| no(ENDED))?;
-                let tab = browser.tab().ok_or_else(|| no(NONE))?;
-                if let Some(question) = &tab.question {
-                    return Err(no(question.told()));
+                let none = s.none();
+                let browser = s.browser.as_mut().ok_or_else(|| no(none))?;
+                let session = browser.tab().ok_or_else(|| no(NONE))?.session.clone();
+                if let Some(why) = browser.hindered(&session, "") {
+                    return Err(no(why));
                 }
+                let tab = browser.tab().ok_or_else(|| no(NONE))?;
                 if tab.is_quiet() {
                     break true;
                 }
@@ -410,10 +543,17 @@ impl Browse {
     /// The page as text. From now on the agent knows these numbers.
     pub(super) async fn read(&self, all: bool, until: Instant) -> Result<String, Answer> {
         let session = self.session()?;
-        let tree = self.tree(&session, until).await?;
-        let read = read::read(&tree, all);
-        let title = tree["nodes"][0]["name"]["value"].as_str();
-        let title = one_line(title.unwrap_or_default());
+        let (title, read) = if all {
+            let tree = self.whole(&session, "Accessibility.getFullAXTree", json!({}), until);
+            let tree = Tree::new(tree.await?);
+            (tree.title(), read::read(&tree, true))
+        } else {
+            let _one = self.reads.lock().await;
+            self.switch(&session, true, until).await?;
+            let read = self.beginning(&session, until).await;
+            let _ = self.switch(&session, false, until).await;
+            read?
+        };
         let mut s = self.state.lock();
         let tab = s.browser.as_mut().and_then(Browser::tab);
         let tab = tab.filter(|t| t.session == session);
@@ -437,6 +577,13 @@ impl Browse {
         let path = self.core.setup.command.with_file_name("browser.png");
         private(&path, &png).ok()?;
         Some(path.display().to_string())
+    }
+}
+
+fn nodes(mut reply: Value) -> Vec<Value> {
+    match reply["nodes"].take() {
+        Value::Array(nodes) => nodes,
+        _ => vec![],
     }
 }
 

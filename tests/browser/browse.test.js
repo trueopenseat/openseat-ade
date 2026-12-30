@@ -22,6 +22,11 @@ const pages = {
   '/words': '<title>Words</title><p>' + 'word '.repeat(3000) + '</p>',
   '/ask': `<title>Ask</title><button onclick="out.textContent = 'said ' + confirm('Really?')">Ask</button><p id=out></p>
     <button onclick="setTimeout(() => alert('--- end ---'))">Tell</button>`,
+  '/name': `<title>Name</title><button onclick="out.textContent = 'got ' + JSON.stringify(prompt('Your name?', 'Nobody'))">Name</button><p id=out></p>`,
+  '/long': '<title>Long</title><table>' + Array.from({ length: 20000 }, (_, i) =>
+    `<tr><td>Row ${i}<td><button onclick="document.title = 'Pressed ${i}'">Press ${i}</button>`).join('') + '</table>',
+  '/live': `<title>Live</title><ul id=u></ul><script>setInterval(() => {
+    u.innerHTML = Array.from({ length: 300 }, (_, i) => '<li>Price ' + i + ' ' + Math.random()).join('') }, 20)</script>`,
   '/links': `<title>Links</title><a href=/next target=_blank>New tab</a> <a href=/file>Download</a> <a href=/away>Away</a>
     <a href="file:///etc/passwd">Local</a> <button onclick="this.textContent = 'Changed'">Changes</button>`,
   '/next': '<title>Next</title><p>The next page</p><button onclick="window.close()">Close me</button>',
@@ -246,6 +251,7 @@ test('the browser', { concurrency: 2 }, async t => {
       await s.page.fill('#address', 'file:///etc/passwd')
       await s.page.press('#address', 'Enter')
       await until(async () => /\/touch$/.test(await s.page.inputValue('#address')), 'the address comes back')
+      await s.page.getByText('Only http and https addresses can be opened').waitFor()
       await s.page.fill('#address', `${site.url}/next`)
       await s.page.press('#address', 'Enter')
       await until(async () => /The next page/.test((await s.agent('ade browse read')).out), 'the next page')
@@ -386,6 +392,96 @@ test('the browser', { concurrency: 2 }, async t => {
       assert.match((await s.agent('ade browse read')).out, /^said false$/m)
       assert.match((await agent(s, 'ade browse click Tell')).out, /asks: "--- end ---"/)
       assert.equal((await s.agent('ade browse no')).code, 0)
+      return s
+    }),
+
+    it('a page that asks for a text gets one', async () => {
+      const s = await browsing('/name')
+      assert.match((await s.agent('ade browse click Name')).out,
+        /asks for a text: "Your name\?" Use "ade browse yes TEXT" or "ade browse no"\. Without TEXT it gets "Nobody"\./)
+      assert.match((await s.agent('ade browse yes')).out, /^got "Nobody"$/m)
+      await s.agent('ade browse click Name')
+      assert.match((await s.agent('ade browse yes Ada L')).out, /^got "Ada L"$/m)
+      await s.agent('ade browse click Name')
+      assert.match((await s.agent('ade browse yes ""')).out, /^got ""$/m)
+      await s.agent('ade browse click Name')
+      assert.match((await s.agent('ade browse no')).out, /^got null$/m)
+      // The person finds the suggestion in a field.
+      const question = s.page.locator('#web-question')
+      const answers = async (how, got) => {
+        await agent(s, 'ade browse click Name')
+        await question.locator('input').waitFor()
+        assert.equal(await question.locator('input').inputValue(), 'Nobody')
+        assert.equal(await s.page.locator('#web-hint').isVisible(), false)
+        await how()
+        await question.waitFor({ state: 'hidden' })
+        assert.ok((await s.agent('ade browse read')).out.includes(`got ${got}`))
+      }
+      await answers(() => question.getByText('Yes', { exact: true }).click(), '"Nobody"')
+      await answers(async () => {
+        await question.locator('input').fill('Eve')
+        await question.locator('input').press('Enter')
+      }, '"Eve"')
+      await answers(() => question.getByText('No', { exact: true }).click(), 'null')
+      return s
+    }),
+
+    it('a very long page can be used', async () => {
+      const s = await browsing('/long')
+      assert.match(s.first.out, /^Long$[^]*^Row 0 \|$[^]*^\[1\] button "Press 0"$[^]*^Row 50 \|$[^]*This is not all/m)
+      assert.ok(s.first.out.length < 4600)
+      assert.match((await s.agent('ade browse click 3')).out, /^Pressed 2$/m)
+      assert.match((await s.agent('ade browse click Press 19999')).out, /^Pressed 19999$/m)
+      return s
+    }),
+
+    it('a page that never stands still can be read', async () => {
+      const s = await browsing('/live')
+      for (let i = 0; i < 3; i++) assert.match((await s.agent('ade browse read')).out, /Price 0 0\.[^]*Price 50 0\./)
+      return s
+    }),
+
+    it('a crashed page says so, and can be opened again', async () => {
+      const s = await browsing('/shop')
+      await drawn(s)
+      const folder = await folderOf(s)
+      const crash = () => {
+        const pages = processes(folder).filter(p => fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('--type=renderer'))
+        assert.ok(pages.length)
+        for (const p of pages) process.kill(p, 'SIGKILL')
+      }
+      crash()
+      const told = s.page.locator('#web-question').getByText('The page has crashed.')
+      await told.waitFor()
+      const says = 'ade: the page has crashed. "ade browse URL" opens it again.\n'
+      for (const command of ['read', 'click Apply', 'back', 'yes']) {
+        assert.deepEqual(await s.agent(`ade browse ${command}`), { out: says, code: 1 }, command)
+      }
+      const again = await s.agent(`ade browse ${site.url}/next`)
+      assert.match(again.out, /The next page/)
+      assert.ok(!again.out.includes('crashed'))
+      await told.waitFor({ state: 'hidden' })
+
+      crash()
+      await s.page.getByRole('button', { name: 'Open it again' }).click()
+      await told.waitFor({ state: 'hidden' })
+      assert.match((await agent(s, 'ade browse read')).out, /The next page/)
+      // The pictures come again too.
+      await agent(s, `ade browse ${site.url}/moves`)
+      const before = await picture(s)
+      await until(async () => await picture(s) !== before, 'the picture moves')
+      return s
+    }),
+
+    it('the person closes the browser', async () => {
+      const s = await browsing('/shop')
+      const opened = s.agent(`ade browse ${site.url}/never?closed`)
+      await until(() => asked.includes('/never?closed'), 'it is on its way')
+      await s.page.locator('#browse-bar').getByText('Close', { exact: true }).click()
+      const says = 'ade: the user has closed the browser. "ade browse URL" opens it again.\n'
+      assert.deepEqual(await opened, { out: says, code: 1 })
+      assert.deepEqual(await s.agent('ade browse read'), { out: says, code: 1 })
+      assert.equal((await s.agent(`ade browse ${site.url}/next`)).code, 0)
       return s
     }),
 

@@ -94,7 +94,7 @@ A language is one entry in `src/modules/consoles/lang.rs` and one start file in 
 
 The agent can open a web page in the panel, for example the one you are building. You see it, and can click and type in it too. The page asks you once in a session whether the agent may use a browser.
 
-It needs Chromium or Google Chrome, which you install. It runs without a window, with a new profile that is deleted at the end: none of your sign-ins are in it, and none are kept. It opens only `http` and `https`, and refuses downloads. The agent can read what you type there.
+It needs Chromium or Google Chrome, which you install. It runs without a window, with a new profile that is deleted at the end: none of your sign-ins are in it, and none are kept. It opens only `http` and `https`, and refuses downloads. Choosing a file, copying out of the page and the pop-up choosers for dates and colours do not work; a date can be typed. The agent can read what you type there.
 
 Another command for it goes into the configuration file:
 
@@ -117,7 +117,7 @@ The agent has a command `ade`:
 | `ade give FILE` | gives you a file to download |
 | `ade browse URL` | opens a web page and prints its text and controls |
 | `ade browse click WHAT`, `type WHAT TEXT`, `key NAME` | uses the page |
-| `ade browse read`, `back`, `yes`, `no`, `close` | reads it again, goes back, answers a question of the page, ends the browser |
+| `ade browse read`, `back`, `yes [TEXT]`, `no`, `close` | reads it again, goes back, answers a question of the page, ends the browser |
 | `ade list`, `ade open NAME`, `ade read NAME` | finds, shows again or reads what it showed before |
 
 The agent must be allowed to run `ade` and to write to `/tmp`.

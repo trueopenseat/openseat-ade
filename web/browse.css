@@ -1,16 +1,18 @@
-#browse { height: 100%; display: flex; flex-direction: column; position: relative }
+#browse { height: 100%; display: flex; flex-direction: column; position: relative; overflow: hidden }
 #browse-bar, #web-typing { display: flex; gap: 6px; padding: 7px 10px }
 #browse-bar { border-bottom: 1px solid var(--line) }
-#address, #web-text { flex: 1; min-width: 0; font: inherit; padding: 6px 10px; border: 1px solid #a9b5c4; border-radius: 6px }
-#web-room { flex: 1; min-height: 0; overflow: hidden; background: #f0f3f7 }
+#address, #web-text, #web-question input { flex: 1; min-width: 0 }
+#web-room { flex: 1; min-height: 0; overflow: hidden; background: var(--raised) }
 /* Above the keyboard of a phone the old picture stays, until a new one comes. */
 #web { display: block; touch-action: none; outline-offset: -2px }
-#web-question { padding: 10px 14px; background: #fff6dc; border-bottom: 1px solid #ecd999; display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+#web-question { padding: 10px 14px; background: var(--ask); border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
 #web-question span { overflow-wrap: anywhere; max-height: 30dvh; overflow: auto }
-#web-list { position: absolute; inset: auto 0 0; max-height: 70%; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 10px; background: #fff; border-top: 1px solid var(--line); box-shadow: 0 -8px 24px #1d273330 }
-#web-list button { text-align: left; padding: 10px 14px; flex: none }
+/* Nothing can be typed into the page while it asks. */
+#web-question:not([hidden]) ~ :is(#web-typing, #web-hint) { display: none }
+#web-refused { padding: 6px 14px; background: var(--ask) }
+#web-list { position: absolute; inset: auto 0 0; max-height: 70%; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 10px; background: var(--ground); border-top: 1px solid var(--edge) }
+#web-list button { text-align: left; flex: none }
 #web-list [aria-current=true] { font-weight: 700; border-color: var(--act) }
 #web-typing { display: none; border-top: 1px solid var(--line) }
-#web-hint { padding: 4px 10px; font-size: 13px; color: var(--soft); border-top: 1px solid var(--line) }
+#web-hint { padding: 4px 10px; color: var(--soft); border-top: 1px solid var(--line) }
 @media (pointer: coarse) { #web-typing { display: flex } }
-@media (max-width: 760px) { #address, #web-text { font-size: 16px } }

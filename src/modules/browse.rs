@@ -34,7 +34,9 @@ const ANSWERS: &str = "Page.handleJavaScriptDialog";
 
 const NO_WEB: &str = "only http and https addresses can be opened, such as example.com. For a file, use \"ade show\".";
 const NONE: &str = "no browser is open. \"ade browse URL\" opens a page.";
+const CLOSED: &str = "the user has closed the browser. \"ade browse URL\" opens it again.";
 const ENDED: &str = "the browser ended. \"ade browse URL\" starts it again.";
+const TOO_LONG: &str = "this page is too long for that. \"ade browse read\" prints its beginning, and a number finds a control there.";
 const CHANGED: &str = "the page has changed. Use \"ade browse read\".";
 
 pub static MODULE: Module = Module {
@@ -47,7 +49,7 @@ pub static MODULE: Module = Module {
   ade browse key NAME    press Enter, Tab, Escape, Up, Down, Left or Right
   ade browse read        what is there now; with --all, all of a long page
   ade browse back        go to the page before
-  ade browse yes|no      answer a question of the page
+  ade browse yes|no      answer a question of the page; yes TEXT, if it asks for a text
   ade browse close       end the browser
 ",
     ask,
@@ -72,10 +74,12 @@ pub static MODULE: Module = Module {
             news: false,
             notes: vec![],
             trouble: None,
+            closed: false,
         };
         Arc::new(Browse {
             core,
             state: Lock::new(Level::Module, state),
+            reads: tokio::sync::Mutex::new(()),
         })
     },
     ..Module::NONE
@@ -121,7 +125,7 @@ enum Wish {
     Click { what: String },
     Type { what: String, text: String },
     Key { name: String },
-    Yes,
+    Yes { text: Option<String> },
     No,
     Back,
     Close,
@@ -141,6 +145,7 @@ fn ask(args: &[&str]) -> Asked {
                 "the keys are Enter, Tab, Escape, Up, Down, Left and Right.",
             ));
         }
+        ["yes", text @ ..] if !text.is_empty() => json!({"do": "yes", "text": text.join(" ")}),
         [word @ ("yes" | "no" | "back" | "close")] => json!({"do": word}),
         [url] if !["click", "type"].contains(url) => match address(url) {
             Some(url) => json!({"do": "open", "url": url}),
@@ -266,6 +271,7 @@ enum Act {
     Back,
     Answer {
         yes: bool,
+        text: Option<String>,
     },
     Close,
 }
@@ -273,6 +279,8 @@ enum Act {
 struct Browse {
     core: Arc<Core>,
     state: Lock<State>,
+    /// One at a time reads a page, because it is switched on and off for that.
+    reads: tokio::sync::Mutex<()>,
 }
 
 struct State {
@@ -295,6 +303,8 @@ struct State {
     notes: Vec<String>,
     /// Why the last browser ended by itself.
     trouble: Option<String>,
+    /// Whether the person has closed it.
+    closed: bool,
 }
 
 impl State {
@@ -304,8 +314,11 @@ impl State {
         if let Some(tab) = self.browser.as_mut().and_then(Browser::tab) {
             head["url"] = tab.url.as_str().into();
             let question = tab.question.as_ref();
-            head["question"] =
-                question.map_or(Value::Null, |q| json!({"text": q.text, "choice": q.choice}));
+            head["question"] = question.map_or(
+                Value::Null,
+                |q| json!({"text": q.text, "choice": q.choice, "suggestion": q.suggestion}),
+            );
+            head["crashed"] = tab.crashed.into();
             head["list"] = tab.list.as_ref().map_or(Value::Null, |(_, l)| l.clone());
         }
         self.page.tell(head, &[]);
@@ -316,6 +329,15 @@ impl State {
         let seen = self.shown && self.page.watched().is_some_and(|s| s.visible);
         if let Some(browser) = &mut self.browser {
             browser.cast(seen, anew);
+        }
+    }
+
+    /// Why there is no browser.
+    fn none(&self) -> &'static str {
+        match self.trouble {
+            _ if self.closed => CLOSED,
+            Some(_) => ENDED,
+            None => NONE,
         }
     }
 
@@ -397,10 +419,14 @@ fn no(why: impl Into<String>) -> Answer {
 
 /// For orders about something that may have gone.
 fn or_changed(reply: Reply) -> Result<Value, Answer> {
-    reply.map_err(|failed| match failed {
+    reply.map_err(why)
+}
+
+fn why(failed: Failed) -> Answer {
+    match failed {
         Failed::Refused => no(CHANGED),
         Failed::Stopped(why) => no(why),
-    })
+    }
 }
 
 // These run in the page, and `this` is an element of it.
@@ -461,6 +487,7 @@ impl Browse {
         s.browser = Some(browser);
         s.groups.push(group);
         s.trouble = None;
+        s.closed = false;
         s.notes.clear();
         s.tell();
         s.cast(false);
@@ -481,6 +508,7 @@ impl Browse {
     /// Without its pipes the browser ends.
     fn close(&self, s: &mut State) {
         s.browser = None;
+        s.used = None;
         s.tell();
         self.core.state().items.hide_view("browse");
     }
@@ -629,16 +657,25 @@ impl Browse {
             Act::Go { url } => match address(&url) {
                 Some(url) => s.order("Page.navigate", json!({"url": url})),
                 // The address of the page comes back.
-                None => s.tell(),
+                None => {
+                    s.tell();
+                    s.page.tell(json!({"t": "browse-refused"}), &[]);
+                }
             },
             Act::Back => {
                 let module = self.clone();
                 tokio::spawn(async move { module.back(Instant::now() + REACTS).await });
             }
-            Act::Answer { yes } => {
-                s.order(ANSWERS, json!({"accept": yes}));
+            Act::Answer { yes, text } => {
+                s.order(
+                    ANSWERS,
+                    json!({"accept": yes, "promptText": text.unwrap_or_default()}),
+                );
             }
-            Act::Close => self.close(s),
+            Act::Close => {
+                s.closed = s.browser.is_some();
+                self.close(s);
+            }
         }
     }
 
@@ -711,7 +748,8 @@ mod tests {
             (&["click", "Add", "it"], "Click { what: \"Add it\" }"),
             (&["type", "2", ""], "Type { what: \"2\", text: \"\" }"),
             (&["key", "Enter"], "Key { name: \"Enter\" }"),
-            (&["yes"], "Yes"),
+            (&["yes"], "Yes { text: None }"),
+            (&["yes", "Ada", "L"], "Yes { text: Some(\"Ada L\") }"),
         ] {
             assert_eq!(wish(line), Ok(is.into()));
         }

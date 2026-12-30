@@ -4,6 +4,7 @@
 //! port, which other accounts could reach. When the pipes close it ends by
 //! itself, also if this program was killed.
 
+use super::ANSWERS;
 use super::read::Control;
 use crate::module::Later;
 use crate::term::end;
@@ -49,12 +50,16 @@ pub enum Failed {
     Stopped(String),
 }
 
+const CRASHED: &str = "the page has crashed. \"ade browse URL\" opens it again.";
+
 pub type Reply = Result<Value, Failed>;
 
 pub struct Question {
     pub text: String,
     /// Whether there is something to choose.
     pub choice: bool,
+    /// What the page proposes, if it wants a text.
+    pub suggestion: Option<String>,
 }
 
 /// One page. The newest is shown.
@@ -63,6 +68,8 @@ pub struct Tab {
     target: String,
     pub url: String,
     pub question: Option<Question>,
+    /// Until another page opens here.
+    pub crashed: bool,
     /// What the agent knows by its number.
     pub controls: Vec<Control>,
     /// An opened list, which waits for the person's choice.
@@ -247,10 +254,14 @@ impl Browser {
         self.tabs.iter_mut().find(|t| t.session == session)
     }
 
-    /// What this page asks now, in the words for the agent.
-    pub fn question(&self, session: &str) -> Option<String> {
-        let tab = self.tabs.iter().find(|t| t.session == session);
-        tab.and_then(|t| t.question.as_ref()).map(Question::told)
+    /// Why this page cannot follow such an order now, in the words for the agent.
+    pub fn hindered(&self, session: &str, method: &str) -> Option<String> {
+        let tab = self.tabs.iter().find(|t| t.session == session)?;
+        if tab.crashed {
+            return (method != "Page.navigate").then(|| CRASHED.into());
+        }
+        let question = tab.question.as_ref().filter(|_| method != ANSWERS);
+        question.map(Question::told)
     }
 
     /// Nobody gets an answer from this page now.
@@ -283,7 +294,7 @@ impl Browser {
     /// Lets the pictures of the newest page come, or none. With `anew`, one
     /// comes also if nothing moves.
     pub fn cast(&mut self, wanted: bool, anew: bool) {
-        let session = self.tabs.last().filter(|_| wanted);
+        let session = self.tabs.last().filter(|t| wanted && !t.crashed);
         let session = session.map(|t| t.session.clone());
         if self.casts() == session.as_deref() && !anew {
             return;
@@ -322,6 +333,7 @@ impl Browser {
             target: text(&target["targetId"]),
             url: text(&target["url"]),
             question: None,
+            crashed: false,
             controls: vec![],
             list: None,
             changed: Instant::now(),
@@ -384,10 +396,17 @@ impl Browser {
                 }
             }
             "Target.targetCrashed" => {
-                let tab = self.tabs.iter().find(|t| params["targetId"] == *t.target);
-                if let Some(session) = tab.map(|t| t.session.clone()) {
-                    self.give_up(&session, "the page has crashed.");
-                    return News::Note("The page has crashed.".into());
+                let mut tabs = self.tabs.iter_mut();
+                if let Some(tab) = tabs.find(|t| params["targetId"] == *t.target) {
+                    tab.crashed = true;
+                    tab.question = None;
+                    tab.list = None;
+                    tab.controls.clear();
+                    tab.loading.clear();
+                    tab.requests.clear();
+                    let session = tab.session.clone();
+                    self.give_up(&session, CRASHED);
+                    return News::Changed;
                 }
             }
             "Browser.downloadWillBegin" => {
@@ -414,6 +433,7 @@ impl Browser {
                 false => text(&params["message"]),
             },
             choice: params["type"] != "alert",
+            suggestion: (params["type"] == "prompt").then(|| text(&params["defaultPrompt"])),
         };
         let why = question.told();
         if let Some(tab) = self.of(session) {
@@ -439,6 +459,7 @@ impl Browser {
                 return News::Changed;
             }
             "Page.frameNavigated" if params["frame"]["parentId"].is_null() => {
+                tab.crashed = false;
                 tab.controls.clear();
                 tab.list = None;
                 tab.url = text(&params["frame"]["url"]);
@@ -472,8 +493,19 @@ impl Browser {
 
 impl Question {
     pub fn told(&self) -> String {
-        let text = crate::text::one_line(&self.text).replace('"', "'");
-        let text = crate::text::short(&text, 500);
-        format!("The page asks: \"{text}\" Use \"ade browse yes\" or \"ade browse no\".")
+        let plain = |text: &str| {
+            let text = crate::text::one_line(text).replace('"', "'");
+            crate::text::short(&text, 500)
+        };
+        let text = plain(&self.text);
+        match &self.suggestion {
+            None => {
+                format!("The page asks: \"{text}\" Use \"ade browse yes\" or \"ade browse no\".")
+            }
+            Some(suggestion) => format!(
+                "The page asks for a text: \"{text}\" Use \"ade browse yes TEXT\" or \"ade browse no\". Without TEXT it gets \"{}\".",
+                plain(suggestion)
+            ),
+        }
     }
 }
