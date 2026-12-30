@@ -2,7 +2,6 @@
 
 mod browse;
 mod consoles;
-mod data;
 #[cfg(test)]
 pub mod example;
 mod give;
@@ -22,5 +21,4 @@ pub static MODULES: &[&Module] = &[
     &give::MODULE,
     &past::MODULE,
     &browse::MODULE,
-    &data::MODULE,
 ];

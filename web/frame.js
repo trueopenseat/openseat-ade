@@ -3,6 +3,7 @@
 
 const box = document.getElementById('item')
 let current = null
+let files = new Map() // what goes along with the current item, by name
 let round = 0
 let problems = []
 let inner = null // what the page of an HTML item says about itself
@@ -127,7 +128,22 @@ const drawers = {
     const scripts = inPages.map(run => `<script>(${run})()<\/script>`).join('')
     frame.srcdoc = text.slice(0, start) + scripts + text.slice(start)
     into.append(frame)
-    return new Promise(done => { frame.onload = done; setTimeout(done, 5000) })
+    return new Promise(done => {
+      setTimeout(done, 5000)
+      frame.onload = async () => {
+        // Of several pages in a text, only the first is heard.
+        while (frame === htmlFrame()) {
+          const before = asks
+          await new Promise(heard => {
+            reported = heard
+            frame.contentWindow.postMessage('report', '*')
+          })
+          // The report comes after all that the page has asked for, so a missing name is known by now.
+          if (asks === before) break
+        }
+        done()
+      }
+    })
   },
   text(into, bytes) {
     into.append(make('pre', { textContent: utf8(bytes) }))
@@ -214,8 +230,25 @@ function reporter() {
   return read
 }
 
+/** Runs in the pages of HTML items. They can load nothing, so they ask for their data here. */
+function asker() {
+  const waiting = new Map()
+  let count = 0
+  globalThis.ade = {
+    data: name => new Promise((done, fail) => {
+      waiting.set(++count, bytes => bytes ? done(bytes) : fail(Error(`${JSON.stringify(String(name))} was not given`)))
+      parent.postMessage({ t: 'data', name: String(name), n: count }, '*')
+    }),
+  }
+  addEventListener('message', e => {
+    if (e.source !== parent || e.data?.t !== 'data') return
+    waiting.get(e.data.n)?.(e.data.bytes)
+    waiting.delete(e.data.n)
+  })
+}
+
 /** Functions that run in the page of an HTML item, before its own scripts. */
-const inPages = [reporter]
+const inPages = [asker, reporter]
 const read = reporter()
 const htmlFrame = () => box.querySelector('iframe')
 
@@ -236,6 +269,8 @@ function tell(own, report = false) {
 globalThis.stateChanged = own => tell(own)
 
 let asked = false
+let reported = null // the page of an HTML item has told its state
+let asks = 0
 
 /** Messages `t` from the page of an HTML item. It can send anything. */
 const fromInside = {
@@ -245,8 +280,18 @@ const fromInside = {
       y: Math.max(0, s.y | 0), height: Math.max(0, s.height | 0),
       visible: String(s.visible), all: String(s.all), selection: String(s.selection), around: String(s.around),
     }
+    reported?.()
     tell(read(), asked)
     asked = false
+  },
+  /** Gives a copy, so that the page can ask again. Only what was given as data, never a path. */
+  data({ name, n }) {
+    asks++
+    const file = files.get(name)
+    const bytes = file?.part.kind === 'data' ? file.bytes.slice().buffer : null
+    const problem = `ade.data: ${JSON.stringify(String(name).slice(0, 200))} was not given`
+    if (!bytes && problems.length < 10 && !problems.includes(problem)) problems.push(problem)
+    htmlFrame().contentWindow.postMessage({ t: 'data', n, bytes }, '*', bytes ? [bytes] : [])
   },
 }
 
@@ -265,7 +310,8 @@ const fromPage = {
     current = m.head
     problems = []
     inner = null
-    const files = new Map()
+    files = new Map()
+    reported = null
     let at = 0
     const parts = m.head.parts.map(part => ({ part, bytes: m.body.subarray(at, at += part.len) }))
     for (const p of parts.slice(1)) files.set(p.part.name, p)

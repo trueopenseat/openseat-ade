@@ -1,6 +1,6 @@
 //! `ade show`: a file or a difference in the panel.
 
-use crate::client::{LIMIT, file_name, part, reason, wrong};
+use crate::client::{LIMIT, file_name, part, read, reason, wrong};
 use crate::core::Core;
 use crate::module::{Asked, Later, Module, Running};
 use crate::text::one_line;
@@ -15,10 +15,13 @@ pub static MODULE: Module = Module {
     name: "show",
     commands: &["show"],
     help: "  ade show FILE          show a file: .md .html .pdf .svg .png .jpg .csv .mmd (Mermaid) .diff, or text
+  ade show PAGE DATA...  show a .html file that gets the bytes of other files: await ade.data(\"NAME\")
   ade show --diff [ARG]  show \"git diff ARG\"
 ",
     notes: "A .md file can mix parts: ```mermaid and ```diff blocks are drawn, ![](file.pdf) embeds a file.
 .html may use its own scripts but cannot load anything. Put everything into the file.
+For large data try WebGPU, else draw on a 2D canvas. Say in the canvas's aria-label what you drew:
+\"ade look\" shows it.
 ",
     ask,
     start: |core| Arc::new(Show(core)),
@@ -29,6 +32,7 @@ fn ask(args: &[&str]) -> Asked {
     match args[1..] {
         ["--diff", ref rest @ ..] => diff(rest),
         [file] if !file.starts_with("--") => show(file),
+        [page, ref data @ ..] if !page.starts_with("--") => with_data(page, data),
         _ => Err(wrong("use \"ade show FILE\" or \"ade show --diff\".")),
     }
 }
@@ -66,6 +70,34 @@ fn show(path: &str) -> Asked {
     }
     let title = file_name(path);
     Ok((request(title, parts, problems), body))
+}
+
+/// The page asks for its data by the name of the file, without its folder.
+fn with_data(page: &str, files: &[&str]) -> Asked {
+    let (mut main, mut body) = part(page, page)?;
+    if main.kind != Kind::Html {
+        return Err(wrong("only a .html page takes data."));
+    }
+    main.name = file_name(page);
+    let mut parts = vec![main];
+    for path in files {
+        let name = file_name(path);
+        if parts[1..].iter().any(|p| p.name == name) {
+            return Err(wrong(&format!("two files are named {name}.")));
+        }
+        let data = read(path)?;
+        if body.len() + data.len() > LIMIT {
+            return Err((1, "together the files are over 32 MB.".into()));
+        }
+        parts.push(Part {
+            name,
+            kind: Kind::Data,
+            mime: String::new(),
+            len: data.len(),
+        });
+        body.extend(data);
+    }
+    Ok((request(file_name(page), parts, vec![]), body))
 }
 
 /// The local files that a Markdown text embeds with `![…](file)`.

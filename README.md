@@ -32,7 +32,7 @@ To offer it in the OpenSeat Studio, its operator writes a session type definitio
 
 The agent sees only what it showed in the current session. For older things it has to ask, and the page asks you.
 
-The history is on your disk, in `~/.local/state/openseat-ade/history`: at most 500 entries or 500 MB for each folder, then the oldest go. ✕ deletes an entry.
+The history is on your disk, in `~/.local/state/openseat-ade/history`: at most 500 entries or 500 MB for each folder, then the oldest go. Pages with data have 200 MB of that. ✕ deletes an entry.
 
 ### Consoles
 
@@ -63,6 +63,7 @@ The agent has a command `ade`:
 | Command | What it does |
 | --- | --- |
 | `ade show FILE` | shows Markdown, HTML, PDF, pictures, CSV, Mermaid diagrams, differences or text |
+| `ade show PAGE.html DATA...` | shows a page that draws large data, see below |
 | `ade show --diff [ARG]` | shows `git diff ARG` |
 | `ade look` | tells what you see now and what you selected |
 | `ade run LANG CODE` | runs code in the shared console; without `CODE`, tells what happened there |
@@ -70,6 +71,18 @@ The agent has a command `ade`:
 | `ade list`, `ade open NAME`, `ade read NAME` | finds, shows again or reads what it showed before |
 
 The agent must be allowed to run `ade` and to write to `/tmp`.
+
+### Large data
+
+A page in the panel can load nothing, but it can get data that was shown along with it:
+
+```
+ade show points.html points.f32
+```
+
+In the page, `await ade.data("points.f32")` gives the bytes of the file as an `ArrayBuffer`, for example for `new Float32Array(...)` and WebGPU. The page and its data can have 32 MB together.
+
+From the Python console, `view(page, "name", data={"points": x})` hands over the bytes of `x` without a file. `page` is the text of the page, and `x` a NumPy array or anything else with a buffer. Types are not converted. Here the limit is 64 MB.
 
 ### Another agent
 
@@ -86,7 +99,7 @@ resume = ["--continue"]                 # how it continues the last conversation
 
 - The program listens on this machine only. The address contains a key; whoever has it controls the agent.
 - With `--socket` there is no key and no port. Only your own account can open the socket, but every program that runs as you can, also an agent without a sandbox. Put nothing in front of it that does not check who comes in.
-- What the agent shows runs in a locked frame: it cannot reach the page or your files, and cannot load or send anything by HTTP or WebSocket. One gap is known: WebRTC, which browsers do not let a page forbid.
+- What the agent shows runs in a locked frame: it cannot reach the page or your files, and cannot load or send anything by HTTP or WebSocket. A page gets only the data that was shown with it. One gap is known: WebRTC, which browsers do not let a page forbid.
 - The question about earlier sessions keeps an honest agent out. An agent that may read your home folder could read the files of the history itself.
 - Code in a console runs as you, outside any sandbox that the agent has of its own. That is why the page asks first.
 - The agent itself is not locked in. It can do what you can do, within its own permissions.
