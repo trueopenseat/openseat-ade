@@ -77,7 +77,24 @@ test('data', { concurrency: 3 }, async t => {
       s.file('dot.csv', 'a,b\n')
       s.file('all.md', '![](q.html)\n![](dot.csv)\n![](q.html)\n\nThe end')
       await s.agent('ade show all.md')
-      await s.item().frameLocator('iframe').first().getByText('none here').waitFor()
+      for (const n of [0, 1]) await s.item().frameLocator('iframe').nth(n).getByText('none here').waitFor()
+    }),
+
+    it('a name that is missed later is told by ade look', false, async () => {
+      const s = await start()
+      await s.sees('>')
+      s.file('p.html', page(`
+        say('drawn')
+        onclick = () => ade.data('late.bin').catch(() => say('refused'))`))
+      assert.match((await s.agent('ade show p.html')).out, /^Shown\.$/m)
+      const inner = s.item().frameLocator('iframe')
+      assert.doesNotMatch((await s.agent('ade look')).out, /Problem/)
+      await inner.getByText('drawn').click()
+      await inner.getByText('refused').waitFor()
+      assert.match((await s.agent('ade look')).out, /^Problem: ade\.data: "late\.bin" was not given$/m)
+      s.file('a.md', '# After')
+      await s.agent('ade show a.md')
+      assert.doesNotMatch((await s.agent('ade look')).out, /Problem/)
     }),
 
     it('wrong use shows nothing', false, async () => {
@@ -217,6 +234,16 @@ test('data', { concurrency: 3 }, async t => {
       // The panel still hears the console.
       s.file('code', 'view("still here", "text")')
       assert.match((await s.agent('ade run py - < code')).out, /In the panel: text$/m)
+
+      // The last message begins before the prompt, but the rest of it comes late.
+      s.file('code', `import socket, threading, time
+def late(s, data):
+    plain = super(socket.socket, s).sendall
+    plain(data[:9])
+    threading.Thread(target=lambda: (time.sleep(2), plain(data[9:]))).start()
+socket.socket.sendall = late`)
+      const slow = await s.agent('ade run py - < code')
+      assert.equal(slow.code, 0, slow.out)
     }),
   ])
 })

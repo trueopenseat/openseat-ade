@@ -264,7 +264,7 @@ function tell(own, report = false) {
   }
   // The whole text can be long; it goes along only when it is asked for.
   if (!report) state.all = ''
-  parent.postMessage({ t: 'state', id: current.id, report, ...state }, '*')
+  parent.postMessage({ t: 'state', id: current.id, report, problems, ...state }, '*')
 }
 globalThis.stateChanged = own => tell(own)
 
@@ -272,7 +272,7 @@ let asked = false
 let reported = null // the page of an HTML item has told its state
 let asks = 0
 
-/** Messages `t` from the page of an HTML item. It can send anything. */
+/** Messages `t` from the page of an HTML item, and the window that sent them. It can send anything. */
 const fromInside = {
   find() { parent.postMessage({ t: 'find' }, '*') },
   state(s) {
@@ -285,13 +285,13 @@ const fromInside = {
     asked = false
   },
   /** Gives a copy, so that the page can ask again. Only what was given as data, never a path. */
-  data({ name, n }) {
+  data({ name, n }, page) {
     asks++
     const file = files.get(name)
     const bytes = file?.part.kind === 'data' ? file.bytes.slice().buffer : null
     const problem = `ade.data: ${JSON.stringify(String(name).slice(0, 200))} was not given`
     if (!bytes && problems.length < 10 && !problems.includes(problem)) problems.push(problem)
-    htmlFrame().contentWindow.postMessage({ t: 'data', n, bytes }, '*', bytes ? [bytes] : [])
+    page.postMessage({ t: 'data', n, bytes }, '*', bytes ? [bytes] : [])
   },
 }
 
@@ -328,9 +328,11 @@ const fromPage = {
 }
 
 addEventListener('message', e => {
-  const from = e.source === parent ? fromPage : e.source === htmlFrame()?.contentWindow ? fromInside : {}
+  const at = [...box.querySelectorAll('iframe')].findIndex(f => f.contentWindow === e.source)
+  // Of several pages in a text, the further ones only hear that they have no data.
+  const from = e.source === parent ? fromPage : at === 0 ? fromInside : at > 0 ? { data: fromInside.data } : {}
   const t = e.data?.t
-  if (Object.hasOwn(from, t)) from[t](e.data)
+  if (Object.hasOwn(from, t)) from[t](e.data, e.source)
 })
 // Then the parts of the modules are there, too.
 addEventListener('DOMContentLoaded', () => parent.postMessage({ t: 'ready' }, '*'))

@@ -50,6 +50,8 @@ struct View {
     all: String,
     selection: String,
     around: String,
+    /// What went wrong in the item, also after it was drawn.
+    problems: Vec<String>,
     /// An answer to a question of the program, not a change.
     report: bool,
 }
@@ -150,6 +152,8 @@ impl Look {
         if let Some(path) = items.picture(item.id) {
             lines.push(format!("The picture: {}", path.display()));
         }
+        let problems = view.problems.iter().take(10);
+        lines.extend(problems.map(|p| format!("Problem: {}", short(p, 400))));
         // The scripts of an HTML item could forge a selection.
         let forgeable = item.parts.iter().any(|p| p.kind == Kind::Html);
         let selected = |who: &str| {

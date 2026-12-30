@@ -6,6 +6,8 @@
 use crate::term::Term;
 use serde::Deserialize;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -53,6 +55,8 @@ pub struct Console {
     /// The person has typed something that is not sent yet.
     pub typing: bool,
     pub run: Option<Run>,
+    /// A message has begun, but is not dealt with yet.
+    pub arriving: Arc<AtomicBool>,
     /// What appeared in the panel since the agent looked last.
     pub shown: Vec<u64>,
     pub size: (u16, u16),
@@ -102,6 +106,7 @@ impl Console {
             mode: Mode::Starting,
             typing: false,
             run: None,
+            arriving: Arc::default(),
             shown: vec![],
             size,
             start: 0,
@@ -566,12 +571,22 @@ pub struct Message {
 }
 
 /// Waits for the console, checks its key, and passes its messages on. The
-/// form is that of a nanomessage pair over TCP.
-pub async fn listen(listener: TcpListener, key: String, tell: impl Fn(Message, Vec<u8>)) {
+/// form is that of a nanomessage pair over TCP. `arriving` is true from the
+/// first bytes of a message until it was passed on.
+pub async fn listen(
+    listener: TcpListener,
+    key: String,
+    arriving: Arc<AtomicBool>,
+    tell: impl Fn(Message, Vec<u8>),
+) {
     while let Ok((stream, _)) = listener.accept().await {
         let time = std::time::Duration::from_secs(5);
         if let Ok(Some(mut stream)) = tokio::time::timeout(time, greet(stream, &key)).await {
-            while let Some(message) = receive(&mut stream, MESSAGE).await {
+            while stream.peek(&mut [0]).await.is_ok_and(|n| n > 0) {
+                arriving.store(true, Ordering::SeqCst);
+                let Some(message) = receive(&mut stream, MESSAGE).await else {
+                    break;
+                };
                 let Some((head, body)) = crate::wire::unpack(&message) else {
                     break;
                 };
@@ -579,7 +594,9 @@ pub async fn listen(listener: TcpListener, key: String, tell: impl Fn(Message, V
                     break;
                 };
                 tell(head, body.to_vec());
+                arriving.store(false, Ordering::SeqCst);
             }
+            arriving.store(false, Ordering::SeqCst);
             return;
         }
     }
@@ -833,9 +850,14 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (tell, mut heard) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(listen(listener, "right".into(), move |m, body| {
-            let _ = tell.send((m.name, body));
-        }));
+        tokio::spawn(listen(
+            listener,
+            "right".into(),
+            Arc::default(),
+            move |m, body| {
+                let _ = tell.send((m.name, body));
+            },
+        ));
         let frame = |b: &[u8]| [&(b.len() as u64).to_be_bytes()[..], b].concat();
         let message = frame(b"{\"kind\":\"plot\",\"name\":\"n\"}\nxyz");
         for key in ["wrong", "right"] {

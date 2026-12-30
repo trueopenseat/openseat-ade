@@ -17,8 +17,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -282,8 +282,8 @@ impl Consoles {
             .setup
             .command
             .with_file_name(format!("{}-{start}", lang.name));
-        let mut console = Console::new(dir.clone(), size);
-        match self.launch(s, lang, &dir, size, start) {
+        let mut console = Console::new(dir, size);
+        match self.launch(s, lang, &console, start) {
             Ok(term) => console.term = Some(term),
             Err(why) => {
                 console.mode = Mode::Ended;
@@ -303,10 +303,10 @@ impl Consoles {
         self: &Arc<Self>,
         s: &State,
         lang: &'static Lang,
-        dir: &Path,
-        size: (u16, u16),
+        console: &Console,
         start: u32,
     ) -> Result<Term, String> {
+        let (dir, size) = (console.dir.as_path(), console.size);
         let mut command =
             command(&self.core.setup, lang).ok_or(format!("{} is not installed.", lang.title))?;
         command.extend(lang.arguments(dir));
@@ -334,9 +334,10 @@ impl Consoles {
             move |event| app.console_event(lang.name, start, event),
         )?;
         let app = self.clone();
+        let arriving = console.arriving.clone();
         tokio::spawn(async move {
             let tell = |message, body| app.console_message(lang.name, start, message, body);
-            listen(listener, key, tell).await;
+            listen(listener, key, arriving, tell).await;
             app.console_lost(lang.name, start).await;
         });
         Ok(term)
@@ -555,7 +556,11 @@ impl Consoles {
                 match &console.run {
                     Some(run) if !run.finished() => {}
                     Some(run) if run.how.is_none() && console.mode != Mode::Ended => {
-                        // The message has its own way and may be later.
+                        // The message has its own way and may be later, above
+                        // all behind a large one.
+                        if console.arriving.load(Ordering::SeqCst) {
+                            finished = None;
+                        }
                         let since = *finished.get_or_insert_with(Instant::now);
                         if since.elapsed() > Duration::from_millis(500) {
                             return;
