@@ -3,10 +3,11 @@
 //! Files and no socket, because agents may run commands in a sandbox that
 //! forbids every socket.
 
-use crate::wire::{Answer, MAX_REQUEST, Request, VERSION, unpack};
+use crate::wire::{Answer, MAX_REQUEST, VERSION, unpack};
 use futures_util::StreamExt;
 use inotify::{Inotify, WatchMask};
 use rustix::fs::{Mode, OFlags};
+use serde_json::Value;
 use std::future::Future;
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -45,7 +46,7 @@ impl Mailbox {
     /// Answers requests until the program ends.
     pub async fn serve<F, Fut>(&self, handle: F) -> io::Result<()>
     where
-        F: Fn(Request, Vec<u8>) -> Fut + Send + Sync + 'static,
+        F: Fn(Value, Vec<u8>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Answer> + Send,
     {
         let inotify = Inotify::init()?;
@@ -92,7 +93,7 @@ fn request_id(name: &str) -> Option<&str> {
 }
 
 /// Acknowledges, reads and deletes a request.
-fn take(base: &Path) -> Result<(Request, Vec<u8>), String> {
+fn take(base: &Path) -> Result<(Value, Vec<u8>), String> {
     let path = base.with_extension("req");
     let _ = write_new(&base.with_extension("ack"), b"");
     let data = read_plain(&path);
@@ -102,8 +103,8 @@ fn take(base: &Path) -> Result<(Request, Vec<u8>), String> {
     }
     let data = data?;
     let (head, body) = unpack(&data).ok_or("it has no first line")?;
-    let request: Request = serde_json::from_slice(head).map_err(|e| e.to_string())?;
-    if request.v != VERSION {
+    let request: Value = serde_json::from_slice(head).map_err(|e| e.to_string())?;
+    if request["v"] != VERSION {
         return Err("it has another version".into());
     }
     Ok((request, body.to_vec()))

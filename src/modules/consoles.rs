@@ -1,65 +1,277 @@
-//! The consoles of a session, for the page and for `ade run`.
+//! Consoles that the person and the agent share, and `ade run`.
 
-use super::{App, Ask, State, fenced, short};
-use crate::console::{Console, Message, Mode, listen};
-use crate::lang::{LANGS, Lang};
-use crate::term::{Event, Term};
+mod console;
+mod lang;
+
+use crate::client::wrong;
+use crate::core::{Core, Page, Setup, private};
+use crate::lock::{Level, Lock};
+use crate::module::{Asked, Later, Module, Running};
+use crate::term::{Event, Term, end};
+use crate::text::{fenced, one_line, short};
 use crate::wire::{Answer, Kind, Part};
-use serde_json::json;
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use console::{Console, Message, Mode, listen};
+use lang::{LANGS, Lang};
+use rustix::process::Pid;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// `ade` waits at most 40 seconds for an answer.
+pub static MODULE: Module = Module {
+    name: "consoles",
+    commands: &["run"],
+    help: "  ade run LANG CODE      run code in the console that the user sees and types in too.
+                         \"-\" instead of CODE reads it from standard input. LANG: r, py, jl, ex
+  ade run LANG           what happened there since you last looked, also what the user typed
+  ade run LANG --all     the whole output of your last code, if it was cut
+  ade run LANG --stop    interrupt it
+",
+    notes: "Consoles start in the project folder. Variables stay. Plots, pages and widgets appear in the panel by
+themselves, tables with View(x) in R and view(x) in Python and Elixir.
+",
+    ask,
+    hears: &["console", "input", "resize", "screen"],
+    questions: &[(
+        "run",
+        "Let the agent run code in consoles? It runs as you, also outside the limits that the \
+         agent has of its own.",
+    )],
+    session: |setup| Map::from_iter([("consoles".into(), names(setup).into())]),
+    script: include_str!("../../web/consoles.js"),
+    style: include_str!("../../web/consoles.css"),
+    start: |core| {
+        let state = State {
+            page: core.page.clone(),
+            consoles: BTreeMap::new(),
+            starts: 0,
+            runs: 0,
+        };
+        Arc::new(Consoles {
+            core,
+            state: Lock::new(Level::Module, state),
+        })
+    },
+    ..Module::NONE
+};
+
+/// The time for code, also if the question took a part of it.
 const WAIT: Duration = Duration::from_secs(30);
 const STARTS: Duration = Duration::from_secs(20);
 /// Output beyond this many letters is cut in the middle.
 const MOST: usize = 20_000;
 
-fn private(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(data)
+/// The tables `console` of the configuration.
+#[derive(Debug, Default, Deserialize)]
+pub struct Settings(BTreeMap<String, Own>);
+
+/// Another command for a console.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Own {
+    command: Vec<String>,
 }
 
-impl App {
-    /// The command of a language, if it can be used here.
-    fn console_command(&self, lang: &Lang) -> Option<Vec<String>> {
-        if let Some(own) = self.consoles.get(lang.name) {
-            return Some(own.clone());
+impl Settings {
+    /// Names the first mistake.
+    pub fn check(&self) -> Result<(), String> {
+        for (name, own) in &self.0 {
+            if lang::find(name).is_none() {
+                return Err(format!("console.{name}: there are only {}", known()));
+            }
+            if own.command.first().is_none_or(|c| c.is_empty()) {
+                return Err(format!("console.{name}: command is empty"));
+            }
         }
-        let near = self.folder.join(lang.local);
-        if !lang.local.is_empty() && crate::config::installed(&near.to_string_lossy()) {
-            return Some(vec![near.to_string_lossy().into_owned()]);
+        Ok(())
+    }
+}
+
+fn known() -> String {
+    LANGS.iter().map(|l| l.name).collect::<Vec<_>>().join(", ")
+}
+
+fn ask(args: &[&str]) -> Asked {
+    let ["run", lang, args @ ..] = args else {
+        return Err(wrong("use \"ade run LANG CODE\"."));
+    };
+    if lang::find(lang).is_none() {
+        let text = format!("there is no console {lang:?}, only {}.", known());
+        return Err(wrong(&text));
+    }
+    let (how, code) = match args {
+        [] => ("news", String::new()),
+        ["--all"] => ("all", String::new()),
+        ["--stop"] => ("stop", String::new()),
+        ["-"] => {
+            let code = std::io::read_to_string(std::io::stdin());
+            (
+                "code",
+                code.map_err(|e| (1, format!("cannot read the code: {e}.")))?,
+            )
         }
-        let command = lang.command.iter().find(|c| crate::config::installed(c))?;
-        Some(vec![command.to_string()])
+        words => ("code", words.join(" ")),
+    };
+    let head = json!({"cmd": "run", "lang": lang, "how": how});
+    Ok((head, code.into_bytes()))
+}
+
+/// The command of a language, if it can be used here.
+fn command(setup: &Setup, lang: &Lang) -> Option<Vec<String>> {
+    if let Some(own) = setup.config.console.0.get(lang.name) {
+        return Some(own.command.clone());
+    }
+    let near = setup.folder.join(lang.local);
+    if !lang.local.is_empty() && crate::config::installed(&near.to_string_lossy()) {
+        return Some(vec![near.to_string_lossy().into_owned()]);
+    }
+    let command = lang.command.iter().find(|c| crate::config::installed(c))?;
+    Some(vec![command.to_string()])
+}
+
+fn names(setup: &Setup) -> Vec<Value> {
+    LANGS
+        .iter()
+        .filter(|l| command(setup, l).is_some())
+        .map(|l| json!({"name": l.name, "title": l.title}))
+        .collect()
+}
+
+/// What the person does to a console.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Do {
+    Start,
+    Interrupt,
+    End,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+enum FromPage {
+    Console {
+        name: String,
+        #[serde(rename = "do")]
+        what: Do,
+    },
+    /// Without `term` these two are for the agent, and are not read here.
+    Input {
+        term: String,
+        d: String,
+    },
+    Resize {
+        term: String,
+        rows: u16,
+        cols: u16,
+    },
+    Screen {},
+}
+
+struct Consoles {
+    core: Arc<Core>,
+    state: Lock<State>,
+}
+
+struct State {
+    page: Arc<Page>,
+    consoles: BTreeMap<&'static str, Console>,
+    starts: u32,
+    /// How often the agent has run code.
+    runs: u32,
+}
+
+impl Running for Consoles {
+    fn attach(&self) {
+        self.state.lock().tell_all();
     }
 
-    pub(super) fn console_names(&self) -> Vec<serde_json::Value> {
-        LANGS
-            .iter()
-            .filter(|l| self.console_command(l).is_some())
-            .map(|l| json!({"name": l.name, "title": l.title}))
-            .collect()
+    fn hear(self: Arc<Self>, message: Value) {
+        let Ok(message) = FromPage::deserialize(message) else {
+            return;
+        };
+        let mut s = self.state.lock();
+        match message {
+            FromPage::Screen {} => s.tell_plot_size(),
+            FromPage::Input { term: name, d } => {
+                if let Some(console) = s.consoles.get_mut(name.as_str()) {
+                    let before = console.mode;
+                    console.typed(&d);
+                    if console.mode != before {
+                        s.tell_console(&name);
+                    }
+                }
+            }
+            FromPage::Resize {
+                term: name,
+                rows,
+                cols,
+            } => {
+                if let Some(console) = s.consoles.get_mut(name.as_str()) {
+                    console.size = (rows.clamp(2, 1000), cols.clamp(20, 1000));
+                    if let Some(term) = &console.term {
+                        term.resize(console.size.0, console.size.1);
+                    }
+                }
+            }
+            FromPage::Console { name, what } => {
+                let Some(lang) = lang::find(&name) else {
+                    return;
+                };
+                match what {
+                    Do::Start => self.start_console(&mut s, lang),
+                    Do::Interrupt => s.interrupt(lang.name),
+                    Do::End => {
+                        if let Some(term) = s.consoles.get(lang.name).and_then(|c| c.term.as_ref())
+                        {
+                            tokio::spawn(end(term.group(), Duration::from_secs(5)));
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    pub(super) fn start_console(self: &Arc<Self>, s: &mut State, lang: &'static Lang) {
+    fn answer(self: Arc<Self>, request: Value, body: Vec<u8>, until: Instant) -> Later<Answer> {
+        Box::pin(async move {
+            let text = |key: &str| request[key].as_str().unwrap_or_default();
+            let how = text("how");
+            let code = (how == "code").then(|| String::from_utf8_lossy(&body).into_owned());
+            self.run(text("lang"), code, how, until).await
+        })
+    }
+
+    fn busy(&self) -> Vec<&'static str> {
+        let s = self.state.lock();
+        let busy = LANGS.iter().filter(|l| {
+            let console = s.consoles.get(l.name);
+            console.is_some_and(|c| c.mode == Mode::Busy)
+        });
+        busy.map(|l| l.title).collect()
+    }
+
+    fn groups(&self) -> Vec<Pid> {
+        let s = self.state.lock();
+        let terms = s.consoles.values().filter_map(|c| c.term.as_ref());
+        terms.map(Term::group).collect()
+    }
+}
+
+impl Consoles {
+    fn start_console(self: &Arc<Self>, s: &mut State, lang: &'static Lang) {
         let old = s.consoles.get(lang.name);
         if old.is_some_and(|c| c.mode != Mode::Ended) {
             return;
         }
         let size = old.map_or((12, 80), |c| c.size);
-        s.console_starts += 1;
-        let start = s.console_starts;
+        s.starts += 1;
+        let start = s.starts;
         let dir = self
+            .core
+            .setup
             .command
             .with_file_name(format!("{}-{start}", lang.name));
         let mut console = Console::new(dir.clone(), size);
@@ -68,7 +280,7 @@ impl App {
             Err(why) => {
                 console.mode = Mode::Ended;
                 console.output(format!("{why}\r\n").as_bytes());
-                s.tell(
+                s.page.tell(
                     json!({"t": "output", "term": lang.name}),
                     format!("{why}\r\n").as_bytes(),
                 );
@@ -87,9 +299,8 @@ impl App {
         size: (u16, u16),
         start: u32,
     ) -> Result<Term, String> {
-        let mut command = self
-            .console_command(lang)
-            .ok_or(format!("{} is not installed.", lang.title))?;
+        let mut command =
+            command(&self.core.setup, lang).ok_or(format!("{} is not installed.", lang.title))?;
         command.extend(lang.arguments(dir));
 
         let text = |e: std::io::Error| format!("The console cannot be prepared: {e}");
@@ -109,7 +320,7 @@ impl App {
         let app = self.clone();
         let term = Term::start(
             &command,
-            &self.folder,
+            &self.core.setup.folder,
             &lang.variables(dir),
             size,
             move |event| app.console_event(lang.name, start, event),
@@ -122,7 +333,7 @@ impl App {
     }
 
     fn console_event(&self, name: &'static str, start: u32, event: Event) {
-        let mut s = self.state();
+        let mut s = self.state.lock();
         let Some(console) = s.consoles.get_mut(name).filter(|c| c.start == start) else {
             return;
         };
@@ -134,7 +345,7 @@ impl App {
                     term.keep(&shown);
                 }
                 if !shown.is_empty() {
-                    s.tell(json!({"t": "output", "term": name}), &shown);
+                    s.page.tell(json!({"t": "output", "term": name}), &shown);
                 }
             }
             Event::Ended(_) => console.ended(),
@@ -145,7 +356,7 @@ impl App {
     }
 
     fn console_message(&self, name: &'static str, start: u32, message: Message, body: Vec<u8>) {
-        let mut s = self.state();
+        let mut s = self.state.lock();
         let Some(console) = s.consoles.get_mut(name).filter(|c| c.start == start) else {
             return;
         };
@@ -164,7 +375,7 @@ impl App {
             }
             _ => return,
         };
-        let title = super::one_line(&message.name);
+        let title = one_line(&message.name);
         let part = Part {
             name: title.clone(),
             kind,
@@ -175,9 +386,10 @@ impl App {
         let before = console
             .plot
             .filter(|p| kind == Kind::Image && p.0 == message.page);
-        let id = s.history.add(&title, false, vec![part], body);
+        let mut core = self.core.state();
+        let id = core.items.add(&title, false, vec![part], body);
         if let Some((_, old)) = before {
-            s.history.remove(old);
+            core.items.remove(old);
         }
         if let Some(console) = s.consoles.get_mut(name) {
             if kind == Kind::Image {
@@ -186,7 +398,7 @@ impl App {
             console.shown.retain(|i| before.is_none_or(|b| b.1 != *i));
             console.shown.push(id);
         }
-        s.show(id);
+        core.items.show(id);
     }
 
     /// `ade run LANG`, with code, or to see what happened.
@@ -195,23 +407,24 @@ impl App {
         name: &str,
         code: Option<String>,
         how: &str,
+        until: Instant,
     ) -> Answer {
         let begun = Instant::now();
-        let Some(lang) = crate::lang::find(name) else {
+        let Some(lang) = lang::find(name) else {
             return Answer::new(2, format!("there is no console {name}."));
         };
-        if self.console_command(lang).is_none() {
+        if command(&self.core.setup, lang).is_none() {
             let text = format!("{} is not installed, or not on the path.", lang.title);
             return Answer::new(1, text);
         }
-        if let Err(no) = self.may(Ask::Run).await {
+        if let Err(no) = self.core.may("run", until).await {
             return no;
         }
         match (code, how) {
-            (Some(code), _) => self.run_code(lang, &code, begun + WAIT).await,
-            (None, "stop") => self.stop_code(lang).await,
+            (Some(code), _) => self.run_code(lang, &code, begun + WAIT, until).await,
+            (None, "stop") => self.stop_code(lang, until).await,
             (None, how) => {
-                let mut s = self.state();
+                let mut s = self.state.lock();
                 if !s.consoles.contains_key(lang.name) {
                     return Answer::new(0, "The console was not started yet.");
                 }
@@ -224,16 +437,25 @@ impl App {
         }
     }
 
-    async fn run_code(self: &Arc<Self>, lang: &'static Lang, code: &str, until: Instant) -> Answer {
-        self.start_console(&mut self.state(), lang);
-        let starts = Instant::now() + STARTS;
-        while self.state().console(lang).mode == Mode::Starting && Instant::now() < starts {
+    /// Waits for the code until `end`, and a little longer if the question took
+    /// long, but not beyond `until`.
+    async fn run_code(
+        self: &Arc<Self>,
+        lang: &'static Lang,
+        code: &str,
+        end: Instant,
+        until: Instant,
+    ) -> Answer {
+        self.start_console(&mut self.state.lock(), lang);
+        let time = STARTS.min(until.saturating_duration_since(Instant::now()));
+        let starts = Instant::now() + time;
+        while self.state.lock().console(lang).mode == Mode::Starting && Instant::now() < starts {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let news = {
-            let mut s = self.state();
-            s.runs_of_code += 1;
-            let number = s.runs_of_code;
+            let mut s = self.state.lock();
+            s.runs += 1;
+            let number = s.runs;
             let console = s.console(lang);
             match console.mode {
                 _ if console.typing => {
@@ -249,7 +471,10 @@ impl App {
                 Mode::Starting => {
                     return Answer::new(
                         1,
-                        "the console has not started within 20 seconds. The user sees why.",
+                        format!(
+                            "the console has not started within {} seconds. The user sees why.",
+                            time.as_secs()
+                        ),
                     );
                 }
                 Mode::Ended => {
@@ -271,9 +496,9 @@ impl App {
             news
         };
         // Something is left, even if the question took long.
-        let until = until.max(Instant::now() + Duration::from_secs(4));
-        self.finish(lang, until).await;
-        let mut s = self.state();
+        let end = end.max(Instant::now() + Duration::from_secs(4));
+        self.finish(lang, end.min(until)).await;
+        let mut s = self.state.lock();
         let mut answer = self.report(&mut s, lang, true);
         if !news.is_empty() {
             let news = middle(&news, MOST / 4);
@@ -291,7 +516,7 @@ impl App {
         let mut finished = None;
         while Instant::now() < until {
             {
-                let mut s = self.state();
+                let mut s = self.state.lock();
                 let console = s.console(lang);
                 match &console.run {
                     Some(run) if !run.finished() => {}
@@ -309,9 +534,9 @@ impl App {
         }
     }
 
-    async fn stop_code(&self, lang: &'static Lang) -> Answer {
+    async fn stop_code(&self, lang: &'static Lang, until: Instant) -> Answer {
         {
-            let mut s = self.state();
+            let mut s = self.state.lock();
             if s.consoles
                 .get(lang.name)
                 .is_none_or(|c| c.mode != Mode::Busy)
@@ -320,8 +545,8 @@ impl App {
             }
             s.interrupt(lang.name);
         }
-        let until = Instant::now() + Duration::from_secs(5);
-        while self.state().console(lang).mode == Mode::Busy {
+        let until = until.min(Instant::now() + Duration::from_secs(5));
+        while self.state.lock().console(lang).mode == Mode::Busy {
             if Instant::now() > until {
                 return Answer::new(
                     1,
@@ -330,7 +555,7 @@ impl App {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let mut s = self.state();
+        let mut s = self.state.lock();
         let mut answer = self.report(&mut s, lang, false);
         answer.text = format!("Interrupted.\n{}", answer.text);
         answer.exit = 0;
@@ -370,11 +595,12 @@ impl App {
                 false => "It was interrupted.".into(),
             });
         }
+        let items = &self.core.state().items;
         for id in shown {
-            let Some(title) = s.history.get(id).map(|e| short(&e.title, 100)) else {
+            let Some(title) = items.history().get(id).map(|e| short(&e.title, 100)) else {
                 continue;
             };
-            let see = match self.picture(s, id) {
+            let see = match items.picture(id) {
                 Some(path) => format!(" (picture: {})", path.display()),
                 None => String::new(),
             };
@@ -405,31 +631,6 @@ impl App {
         }
         Answer::new(u8::from(failed), lines.join("\n"))
     }
-
-    /// Puts a picture where the agent can look at it.
-    pub(super) fn picture(&self, s: &State, id: u64) -> Option<PathBuf> {
-        let part = s.history.get(id)?.parts.first()?;
-        let end = part
-            .mime
-            .strip_prefix("image/")
-            .filter(|_| part.kind == Kind::Image)?;
-        let end = end.split('+').next()?;
-        let path = self.command.with_file_name(format!("{id}.{end}"));
-        if !path.exists() {
-            private(&path, &s.history.body(id)?).ok()?;
-        }
-        Some(path)
-    }
-
-    /// The consoles that are at work.
-    pub fn busy(&self) -> Vec<&'static str> {
-        let s = self.state();
-        let busy = LANGS.iter().filter(|l| {
-            let console = s.consoles.get(l.name);
-            console.is_some_and(|c| c.mode == Mode::Busy)
-        });
-        busy.map(|l| l.title).collect()
-    }
 }
 
 impl State {
@@ -441,8 +642,8 @@ impl State {
     }
 
     /// Interrupts what a console does.
-    pub(super) fn interrupt(&mut self, name: &str) {
-        let keys = crate::lang::find(name).map_or(&[][..], |l| l.interrupt);
+    fn interrupt(&mut self, name: &str) {
+        let keys = lang::find(name).map_or(&[][..], |l| l.interrupt);
         let Some(console) = self.consoles.get_mut(name) else {
             return;
         };
@@ -458,7 +659,7 @@ impl State {
         }
     }
 
-    pub(super) fn tell_console(&self, name: &str) {
+    fn tell_console(&self, name: &str) {
         let Some(console) = self.consoles.get(name) else {
             return;
         };
@@ -468,21 +669,24 @@ impl State {
             Mode::Busy => "busy",
             Mode::Ended => "ended",
         };
-        self.tell(json!({"t": "console", "name": name, "mode": mode}), &[]);
+        self.page
+            .tell(json!({"t": "console", "name": name, "mode": mode}), &[]);
     }
 
     /// Everything about the consoles, for a page that connects.
-    pub(super) fn tell_consoles(&self) {
+    fn tell_all(&self) {
         for (name, console) in &self.consoles {
             let past = console.term.as_ref().map(Term::past).unwrap_or_default();
-            self.tell(json!({"t": "output", "term": name, "past": true}), &past);
+            self.page
+                .tell(json!({"t": "output", "term": name, "past": true}), &past);
             self.tell_console(name);
         }
     }
 
     /// Width and height for plots, so that they fit the panel.
     fn plot_size(&self) -> String {
-        let (width, height) = self.panel().unwrap_or((800, 600));
+        let screen = self.page.screen();
+        let (width, height) = screen.map_or((800, 600), |s| (s.panel_width, s.panel_height));
         let width = width.saturating_sub(32).clamp(300, 1600);
         let height = height
             .saturating_sub(40)
@@ -491,7 +695,7 @@ impl State {
         format!("{width} {height}\n")
     }
 
-    pub(super) fn tell_plot_size(&self) {
+    fn tell_plot_size(&self) {
         for console in self.consoles.values() {
             // Renamed, so that it is never read half written.
             let next = console.dir.join("size.tmp");
@@ -509,4 +713,14 @@ fn middle(text: &str, most: usize) -> String {
     let start: String = text.chars().take(most / 2).collect();
     let end: String = text.chars().skip(count - most / 2).collect();
     format!("{start}\n[… {} letters left out …]\n{end}", count - most)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_help_names_every_language() {
+        assert!(MODULE.help.contains(&format!("LANG: {}\n", known())));
+    }
 }

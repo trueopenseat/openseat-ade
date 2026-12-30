@@ -41,10 +41,12 @@ fn wrong_use_is_named() {
 fn ade_has_help_and_says_when_nobody_answers() {
     let help = run(&["client", "/tmp/no-such-ade", "help"]);
     assert!(help.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&help.stdout),
-        include_str!("help.txt")
-    );
+    // Each line is there as it was, in this order. New ones may come between.
+    let help = String::from_utf8(help.stdout).unwrap();
+    let mut lines = help.lines();
+    for line in include_str!("help.txt").lines() {
+        assert!(lines.any(|l| l == line), "{line}");
+    }
     assert_eq!(
         run(&["client", "/tmp/no-such-ade", "look"]).status.code(),
         Some(3)

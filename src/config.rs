@@ -1,5 +1,6 @@
 //! The configuration file and the agent remembered for each folder.
 
+use crate::modules::ConsoleSettings;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io;
@@ -24,23 +25,15 @@ struct File {
     #[serde(default)]
     agent: BTreeMap<String, Agent>,
     #[serde(default)]
-    console: BTreeMap<String, Own>,
-}
-
-/// Another command for a console.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Own {
-    command: Vec<String>,
+    console: ConsoleSettings,
 }
 
 pub type Agents = BTreeMap<String, Agent>;
-pub type Consoles = BTreeMap<String, Vec<String>>;
 
 #[derive(Debug, Default)]
 pub struct Config {
     pub agents: Agents,
-    pub consoles: Consoles,
+    pub console: ConsoleSettings,
 }
 
 fn words(list: &[&str]) -> Vec<String> {
@@ -89,7 +82,7 @@ pub fn read(file: Option<&Path>) -> Result<Config, String> {
     all.extend(own.agents);
     Ok(Config {
         agents: all,
-        consoles: own.consoles,
+        console: own.console,
     })
 }
 
@@ -100,22 +93,11 @@ fn parse(text: &str) -> Result<Config, String> {
             return Err(format!("agent.{name}: command is empty"));
         }
     }
-    for (name, own) in &file.console {
-        if crate::lang::find(name).is_none() {
-            let known: Vec<&str> = crate::lang::LANGS.iter().map(|l| l.name).collect();
-            return Err(format!(
-                "console.{name}: there are only {}",
-                known.join(", ")
-            ));
-        }
-        if own.command.first().is_none_or(|c| c.is_empty()) {
-            return Err(format!("console.{name}: command is empty"));
-        }
-    }
-    let consoles = file.console.into_iter().map(|(n, own)| (n, own.command));
+    // A module checks its own table.
+    file.console.check()?;
     Ok(Config {
         agents: file.agent,
-        consoles: consoles.collect(),
+        console: file.console,
     })
 }
 

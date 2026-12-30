@@ -1,6 +1,7 @@
 //! The page and its one connection.
 
-use crate::app::{App, FromPage, PAGE_QUEUE};
+use crate::app::App;
+use crate::core::PAGE_QUEUE;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -228,7 +229,7 @@ async fn talk(door: Arc<Door>, socket: WebSocket) {
         while let Some(Ok(message)) = from.next().await {
             match message {
                 Message::Text(text) => {
-                    if let Ok(message) = serde_json::from_str::<FromPage>(&text) {
+                    if let Ok(message) = serde_json::from_str(&text) {
                         door.app.hear(id, message);
                     }
                 }

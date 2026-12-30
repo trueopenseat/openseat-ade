@@ -46,55 +46,6 @@ pub struct Part {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-pub struct Request {
-    pub v: u32,
-    #[serde(flatten)]
-    pub what: What,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(tag = "cmd", rename_all = "lowercase")]
-pub enum What {
-    Show {
-        title: String,
-        parts: Vec<Part>,
-        /// Embedded files that could not be read, with the reason.
-        #[serde(default)]
-        problems: Vec<String>,
-    },
-    Look {
-        #[serde(default)]
-        all: bool,
-    },
-    Give {
-        name: String,
-    },
-    /// The code stands in the body.
-    Run {
-        lang: String,
-        /// `code`, `news`, `all` or `stop`.
-        how: String,
-    },
-    /// These three see earlier sessions only with `all`, and only if the
-    /// person allows it.
-    List {
-        words: String,
-        #[serde(default)]
-        all: bool,
-    },
-    Open {
-        name: String,
-        #[serde(default)]
-        all: bool,
-    },
-    Read {
-        name: String,
-        #[serde(default)]
-        all: bool,
-    },
-}
-
-#[derive(Debug, Deserialize, Serialize)]
 pub struct Answer {
     pub v: u32,
     pub exit: u8,

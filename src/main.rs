@@ -3,12 +3,15 @@
 mod app;
 mod client;
 mod config;
-mod console;
+mod core;
 mod history;
-mod lang;
+mod lock;
 mod mailbox;
+mod module;
+mod modules;
 mod server;
 mod term;
+mod text;
 mod wire;
 
 use std::fmt::Write;
@@ -204,13 +207,13 @@ async fn serve(options: Options) -> Result<(), String> {
     };
     let mailbox =
         mailbox::Mailbox::create().map_err(|e| format!("cannot make a folder in /tmp: {e}"))?;
-    let app = app::App::new(
+    let setup = core::Setup {
         folder,
+        command: mailbox.command(),
         config,
-        agent,
-        mailbox.command(),
-        &config::history_dir(),
-    );
+    };
+    let modules = modules::MODULES.to_vec();
+    let app = app::App::new(setup, agent, &config::history_dir(), modules);
     let entry = match &listener {
         Listener::Port(listener) => {
             let port = listener.local_addr().map_err(|e| e.to_string())?.port();
