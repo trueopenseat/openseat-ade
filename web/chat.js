@@ -33,7 +33,12 @@ function webAddress(text) {
  *  looks again at what came out, before it stands in the page. */
 function formatted(text) {
   const inert = make('template')
-  inert.innerHTML = markdown.parse(text)
+  try {
+    inert.innerHTML = markdown.parse(text)
+  } catch {
+    // Nested too deeply for the renderer.
+    return make('div', { className: 'user', textContent: text })
+  }
   for (const node of inert.content.querySelectorAll('*')) {
     if (!tags.has(node.localName)) {
       node.replaceWith(node.textContent)
@@ -131,12 +136,17 @@ const draw = {
       return folded('question', [`${said}: `, make('span', { textContent: visible(tool.title || tool.does) })],
         () => details(tool), before)
     }
+    const known = details(tool)
+    if (!known.length) known.push(make('p', { textContent: 'The agent does not say what exactly it wants to do.' }))
     const box = make('div', { className: 'question open' },
       make('b', { textContent: `The agent asks${wishes[tool.does] ? ` ${wishes[tool.does]}` : ''}` }),
-      ...details(tool),
+      ...known,
       ...tool.title ? [label('The agent calls it'), make('q', { textContent: visible(tool.title) })] : [],
       make('div', { className: 'options' }, ...options.map(option => button(visible(option.name),
-        () => send({ t: 'chat', do: 'answer', question: n, option: option.id })))))
+        () => {
+          atEnd = true
+          send({ t: 'chat', do: 'answer', question: n, option: option.id })
+        }))))
     box.dataset.n = n
     box.setAttribute('role', 'group')
     box.setAttribute('aria-label', 'Question of the agent')
@@ -144,13 +154,33 @@ const draw = {
   },
 }
 
-// The end stays in sight, unless the person has gone up.
+/** Draws an entry. If that fails, the others and the state still arrive. */
+function drawn(data, before) {
+  try {
+    return draw[data.kind](data, before)
+  } catch (e) {
+    reportError(e)
+    return make('p', { className: 'note', textContent: 'This part cannot be shown.' })
+  }
+}
+
+/** The first question that waits for the person. */
+const waiting = () => [...entries.values()].find(({ data }) => data.kind === 'question' && data.open)?.node
+
+// The end stays in sight, unless the person has gone up. Of a question that
+// does not fit, the start comes first.
 
 let atEnd = true
-const follow = () => { if (atEnd) talk.scrollTop = talk.scrollHeight }
+const follow = () => {
+  if (!atEnd) return
+  const question = waiting()
+  if (question?.offsetHeight > talk.clientHeight) question.scrollIntoView()
+  else talk.scrollTop = talk.scrollHeight
+}
 talk.onscroll = () => { atEnd = talk.scrollHeight - talk.scrollTop - talk.clientHeight < 40 }
 new ResizeObserver(follow).observe(talk)
 
+const dropped = make('p', { className: 'note', textContent: 'Earlier messages are not shown.' })
 const goOn = button('Continue the last conversation', () => send({ t: 'start', resume: true }))
 
 on('chat', (head, body) => {
@@ -167,11 +197,13 @@ on('chat', (head, body) => {
   for (const news of JSON.parse(new TextDecoder().decode(body))) {
     const old = entries.get(news.n)
     const data = 'more' in news ? { ...old.data, text: old.data.text + news.more } : news
-    const node = draw[data.kind](data, old?.node)
+    const node = drawn(data, old?.node)
     if (old) old.node.replaceWith(node)
     else talk.append(node)
     entries.set(data.n, { data, node })
   }
+  if (!head.dropped) dropped.remove()
+  else if (talk.firstChild !== dropped) talk.prepend(dropped)
   if (head.last) talk.append(goOn)
   else goOn.remove()
   state = { stage: head.stage, since: performance.now() - head.seconds * 1000 }
@@ -189,16 +221,19 @@ on('closed', () => {
 
 const doing = make('span')
 const endIt = button('End the agent', () => send({ t: 'stop' }))
-$('working').append(doing, endIt)
+const show = button('Show the question', () => waiting()?.scrollIntoView())
+$('working').append(doing, show, endIt)
 $('halt').onclick = () => send({ t: 'chat', do: 'stop' })
 
 function bar() {
   const chat = !!session?.chat
   const stage = chat && session.state === 'running' && state?.stage
   const word = { starting: 'Starting', working: 'Working', stopping: 'Stopping' }[stage]
+  const waits = stage === 'working' && !!waiting()
   const seconds = Math.floor((performance.now() - state?.since) / 1000)
   $('working').hidden = !word
-  doing.textContent = word ? `${word}, ${seconds} s` : ''
+  doing.textContent = waits ? 'The agent waits for your answer' : word ? `${word}, ${seconds} s` : ''
+  show.hidden = $('waits').hidden = !waits
   endIt.hidden = !(seconds >= 10 && ['starting', 'stopping'].includes(stage))
   const works = stage === 'working' || stage === 'stopping'
   $('halt').hidden = !works

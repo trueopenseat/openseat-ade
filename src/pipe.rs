@@ -111,7 +111,8 @@ async fn read(from: impl AsyncRead + Unpin, events: &impl Fn(Event)) -> Option<S
         if line.trim_ascii().is_empty() {
             continue;
         }
-        let Ok(message) = serde_json::from_slice(&line) else {
+        let message = serde_json::from_slice(&line);
+        let Ok(message) = message.or_else(|_| serde_json::from_str(&mended(&line))) else {
             return Some(format!(
                 "The agent sent something that is no message, so it was stopped: {}",
                 short(String::from_utf8_lossy(&line).trim(), 200)
@@ -119,6 +120,36 @@ async fn read(from: impl AsyncRead + Unpin, events: &impl Fn(Event)) -> Option<S
         };
         events(Event::Message(message));
     }
+}
+
+/// A program that cuts a text can cut a letter in half, and then sends half of
+/// it: some bytes, or one of the two `\u` that belong together. A mark takes
+/// the place of each half.
+fn mended(line: &[u8]) -> String {
+    let line = String::from_utf8_lossy(line);
+    let mut rest = &*line;
+    let mut whole = String::with_capacity(line.len());
+    while let Some(at) = rest.find('\\') {
+        whole.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let unit = |at: usize| {
+            let digits = rest.get(at..at + 6)?.strip_prefix("\\u")?;
+            u16::from_str_radix(digits, 16).ok()
+        };
+        let take = match (unit(0), unit(6)) {
+            (Some(0xd800..=0xdbff), Some(0xdc00..=0xdfff)) => 12,
+            (Some(0xd800..=0xdfff), _) => {
+                whole.push(char::REPLACEMENT_CHARACTER);
+                rest = &rest[6..];
+                continue;
+            }
+            // The backslash and what it belongs to.
+            _ => rest.chars().take(2).map(char::len_utf8).sum(),
+        };
+        whole.push_str(&rest[..take]);
+        rest = &rest[take..];
+    }
+    whole + rest
 }
 
 async fn last_words(mut from: impl AsyncRead + Unpin) -> String {
@@ -169,6 +200,29 @@ mod tests {
         assert_eq!(messages, [json!({"a": "ü\n"})]);
         assert_eq!(code, Some(7));
         assert!(why.contains("oh no"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_letter_cut_in_half_does_not_end_it() {
+        let half = '\u{fffd}';
+        for (sent, heard) in [
+            (r"a\ud83d", format!("a{half}")),
+            (r"\ud83d\n", format!("{half}\n")),
+            (r"\ude00b", format!("{half}b")),
+            (r"\ud83d\ud83d\ude00", format!("{half}😀")),
+            // Only a backslash and letters.
+            (r"\ud83d \\ud83d \\", format!("{half} \\ud83d \\")),
+            ("ü\\ud83dü", format!("ü{half}ü")),
+        ] {
+            let lines = format!("{{\"a\":\"{sent}\"}}\n").into_bytes();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let hear = |e| drop(tx.send(e));
+            assert_eq!(read(&lines[..], &hear).await, None, "{sent}");
+            let Some(Event::Message(message)) = rx.recv().await else {
+                panic!("{sent}");
+            };
+            assert_eq!(message["a"], heard, "{sent}");
+        }
     }
 
     #[tokio::test]

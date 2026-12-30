@@ -116,7 +116,7 @@ This was tried only with a stand-in, not yet with a real agent.
 - What the agent shows runs in a locked frame: it cannot reach the page or your files, and cannot load or send anything by HTTP or WebSocket. A page gets only the data that was shown with it. One gap is known: WebRTC, which browsers do not let a page forbid.
 - The question about earlier sessions keeps an honest agent out. An agent that may read your home folder could read the files of the history itself.
 - Code in a console runs as you, outside any sandbox that the agent has of its own. That is why the page asks first.
-- In a chat, the agent asks before it does something only if its own settings say so. The question shows the whole command and marks the agent's own words, because they can be wrong. Some agents run commands from the settings in a folder without asking, so the page asks once whether you trust the folder.
+- In a chat, the agent asks before it does something only if its own settings say so. The question shows everything that the agent sends about it and marks the agent's own words, because they can be wrong. Some agents run commands from the settings in a folder without asking, so the page asks once whether you trust the folder.
 - The agent itself is not locked in. It can do what you can do, within its own permissions.
 
 ## Test

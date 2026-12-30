@@ -16,10 +16,24 @@ use std::time::{Duration, Instant};
 /// How long an agent that prints nothing still counts as working.
 const QUIET: Duration = Duration::from_secs(60);
 
-pub(super) const INTRO_START: &str =
+const INTRO_START: &str =
     "The user watches a panel beside this conversation. The command `ade` shows ";
-const INTRO_END: &str =
+const INTRO_REST: &str =
     "things there. Run `ade help` once before you start. If `ade` is not found, use ";
+
+/// The path before it is another one at each start.
+const INTRO_END: &str = ". This note is from the program, not from the user.";
+
+pub(super) fn introduction(path: &str) -> String {
+    format!("{INTRO_START}{INTRO_REST}{path}{INTRO_END}")
+}
+
+/// A message from an earlier session without the introduction before it.
+pub(super) fn without_introduction(text: &str) -> &str {
+    let rest = text.strip_prefix(INTRO_START);
+    let rest = rest.and_then(|rest| rest.split_once(INTRO_END));
+    rest.map_or(text, |(_, own)| own.trim_start())
+}
 
 /// How the person and the agent talk.
 pub(super) enum Form {
@@ -84,8 +98,7 @@ impl Core {
     }
 
     fn intro(&self) -> String {
-        let path = self.setup.command.to_string_lossy();
-        format!("{INTRO_START}{INTRO_END}{path}.")
+        introduction(&self.setup.command.to_string_lossy())
     }
 
     /// The person starts it, perhaps another one than before.
@@ -182,6 +195,12 @@ impl Core {
                 });
             })
         };
+        if started.is_err() && agent.chat.is_some() {
+            // The page must not keep the conversation from before.
+            let head =
+                json!({"t": "chat", "anew": true, "first": 0, "stage": "starting", "seconds": 0});
+            self.page.tell(head, b"[]");
+        }
         a.running = started.is_ok();
         a.trouble = started.err();
         if a.running {

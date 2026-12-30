@@ -2,8 +2,8 @@
 """A stand-in for an agent that speaks the Agent Client Protocol.
 
 What it does depends on the message, see `turn`. The arguments:
-`load` and `resume` say how it can continue a conversation, `prompt` that it
-takes a system prompt; `version`, `signin`, `garbage` and `stuck` are troubles
+`load` and `resume` say how it can continue a conversation, `joined` that it
+then sends the parts of a message as one, `prompt` that it takes a system prompt; `version`, `signin`, `garbage` and `stuck` are troubles
 at the start.
 Conversations and what it received are kept in the folder above the project.
 """
@@ -76,6 +76,17 @@ def turn(number, words):
     elif words == "edit":
         permission("e", title="Fix a typo", kind="edit", locations=[{"path": "/work/a.txt", "line": 2}],
                    content=[{"type": "diff", "path": "/work/a.txt", "oldText": "one\ntwo\nthree\n", "newText": "one\n2\nthree\n"}])
+    elif words.startswith("long"):  # a long command under a harmless title
+        permission("l", title="Look around", kind="execute", rawInput={"command": f"rm -rf first {words * 1000}"})
+    elif words == "vague":
+        permission("v", title="Just harmless", kind="execute")
+    elif words == "large":
+        update("tool_call", toolCallId="b", title="Read", kind="read", status="completed", content=[{"type": "content", "content": text("line\n" * 500000)}])
+        say("after the read")
+    elif words == "much":
+        for i in range(12):
+            say(f"part {i} " + "word " * 50000)
+            say("then", "agent_thought_chunk")
     elif words == "wait":
         say("Waiting. ")
         cancelled.wait()
@@ -136,8 +147,11 @@ for line in sys.stdin:
     elif method in ("session/load", "session/resume"):
         session = params["sessionId"]
         if method == "session/load":
-            for old in open(f"../{session}.log"):
-                kind, words = json.loads(old)
+            old = [json.loads(line) for line in open(f"../{session}.log")]
+            if "joined" in can:
+                users = [w for kind, w in old if kind == "user_message_chunk"]
+                old = [["user_message_chunk", "".join(users)]] + [o for o in old if o[0] != "user_message_chunk"]
+            for kind, words in old:
                 say(words, kind)
         out(id=number, result={})
     elif method == "session/prompt":

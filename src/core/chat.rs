@@ -3,12 +3,12 @@
 
 use super::page::Page;
 use super::{Core, State};
-use crate::core::agent::Form;
+use crate::core::agent::{Form, without_introduction};
 use crate::text::short;
 use rustix::process::Pid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -17,6 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 const KEEP: usize = 2 << 20;
 /// A longer text goes on in a new entry.
 const LONG: usize = 256 << 10;
+/// Of a longer text in a tool, only the start and the end are kept.
+const PART: usize = 64 << 10;
 /// What an entry takes besides its text.
 const ENTRY: usize = 100;
 /// The page gets what has changed at most this often.
@@ -109,7 +111,7 @@ struct Choice {
 }
 
 /// Something that the agent does.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 struct Tool {
     id: String,
     /// The agent's own words. They can be wrong.
@@ -121,7 +123,7 @@ struct Tool {
     content: Vec<Piece>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 enum Piece {
     Text {
@@ -181,6 +183,11 @@ pub(super) struct Chat {
     entries: VecDeque<Entry>,
     size: usize,
     next: u64,
+    /// The oldest went, to make room.
+    dropped: bool,
+    /// Tools at work of which an entry shows only a part. A question about
+    /// one shows everything.
+    wholes: HashMap<String, Tool>,
     /// The message that the last text belongs to, if the agent names it.
     message: Option<String>,
     /// Open questions: the number of the entry, and that of the request.
@@ -224,6 +231,8 @@ impl Chat {
             entries: VecDeque::new(),
             size: 0,
             next: 0,
+            dropped: false,
+            wholes: HashMap::new(),
             message: None,
             questions: vec![],
             changed: true,
@@ -346,30 +355,34 @@ impl Chat {
         let Some(at) = self.questions.iter().position(|(n, _)| *n == question) else {
             return;
         };
-        let Some(What::Question {
-            options,
-            open,
-            answer,
-            ..
-        }) = self.entry(question)
-        else {
+        let Some(What::Question { options, .. }) = self.entry(question) else {
             return;
         };
         let Some(choice) = options.iter().find(|c| c.id == option) else {
             return;
         };
-        *answer = Some(choice.name.clone());
-        *open = false;
+        let name = choice.name.clone();
+        self.close(question, Some(name));
         let (_, id) = self.questions.remove(at);
         let outcome = json!({"outcome": "selected", "optionId": option});
         self.send(json!({"id": id, "result": {"outcome": outcome}}));
     }
 
+    fn close(&mut self, question: u64, name: Option<String>) {
+        if let Some(What::Question {
+            tool, open, answer, ..
+        }) = self.entry(question)
+        {
+            *tool = tool.in_short();
+            *open = false;
+            *answer = name;
+        }
+        self.weigh(question);
+    }
+
     fn drop_questions(&mut self) {
         for (n, id) in std::mem::take(&mut self.questions) {
-            if let Some(What::Question { open, .. }) = self.entry(n) {
-                *open = false;
-            }
+            self.close(n, None);
             self.cancelled(&id);
         }
     }
@@ -461,7 +474,9 @@ impl Chat {
                 let why = self.words(error);
                 self.drop_questions();
                 self.entries.clear();
+                self.wholes.clear();
                 self.size = 0;
+                self.dropped = false;
                 self.anew = true;
                 self.last = None;
                 self.note(&format!(
@@ -491,6 +506,7 @@ impl Chat {
     /// The work on a message has ended.
     fn finish(&mut self, note: &str) {
         self.drop_questions();
+        self.wholes.clear();
         for entry in &mut self.entries {
             if let What::Tool(tool) = &mut entry.what
                 && ["pending", "in_progress"].contains(&tool.state.as_str())
@@ -521,11 +537,8 @@ impl Chat {
         match update["sessionUpdate"].as_str() {
             // What the person just wrote stands there already.
             Some("user_message_chunk") if loading => {
-                let text = content();
-                // The introduction, from an earlier session.
-                if !text.starts_with(super::agent::INTRO_START) {
-                    self.text(message, text, |text| What::User { text });
-                }
+                let text = without_introduction(&content()).to_string();
+                self.text(message, text, |text| What::User { text });
             }
             Some("agent_message_chunk") => {
                 self.text(message, content(), |text| What::Text { text })
@@ -537,16 +550,21 @@ impl Chat {
                 let Some(id) = update["toolCallId"].as_str() else {
                     return;
                 };
-                if let Some(entry) = self.tool(id) {
-                    let n = entry.n;
-                    if let Some(What::Tool(tool)) = self.entry(n) {
-                        tool.change(update);
+                let mut tool = self.known(id);
+                self.wholes.remove(id);
+                tool.change(update);
+                let short = tool.in_short();
+                match self.tool(id).map(|entry| entry.n) {
+                    Some(n) => {
+                        if let Some(what) = self.entry(n) {
+                            *what = What::Tool(short.clone());
+                        }
+                        self.weigh(n);
                     }
-                    self.weigh(n);
-                } else {
-                    let mut tool = Tool::new(id);
-                    tool.change(update);
-                    self.add(What::Tool(tool));
+                    None => self.add(What::Tool(short.clone())),
+                }
+                if short != tool && !["completed", "failed"].contains(&tool.state.as_str()) {
+                    self.wholes.insert(id.into(), tool);
                 }
             }
             Some("plan") => {
@@ -606,11 +624,7 @@ impl Chat {
     fn question(&mut self, id: &Value, params: &Value) {
         let call = &params["toolCall"];
         let name = call["toolCallId"].as_str().unwrap_or_default();
-        let known = self.tool(name).and_then(|e| match &e.what {
-            What::Tool(tool) => Some(tool.clone()),
-            _ => None,
-        });
-        let mut tool = known.unwrap_or_else(|| Tool::new(name));
+        let mut tool = self.known(name);
         tool.change(call);
         let options = params["options"].as_array().into_iter().flatten();
         let options = options.filter_map(|option| {
@@ -664,13 +678,25 @@ impl Chat {
         self.entries.iter().rev().find(is)
     }
 
-    /// Counts the size of an entry again.
+    /// What was said about a tool until now.
+    fn known(&self, id: &str) -> Tool {
+        let entry = self.tool(id).and_then(|e| match &e.what {
+            What::Tool(tool) => Some(tool),
+            _ => None,
+        });
+        let known = self.wholes.get(id).or(entry).cloned();
+        known.unwrap_or_else(|| Tool::new(id))
+    }
+
+    /// Counts the size of an entry again. An open question shows everything,
+    /// and pushes nothing out for that.
     fn weigh(&mut self, n: u64) {
         self.changed = true;
         let Some(entry) = self.find(n) else { return };
-        let size = match entry.what.as_text() {
-            Some(text) => text.len(),
-            None => serde_json::to_vec(&entry.what).map_or(0, |v| v.len()),
+        let size = match (&entry.what, entry.what.as_text()) {
+            (_, Some(text)) => text.len(),
+            (What::Question { open: true, .. }, _) => 0,
+            _ => serde_json::to_vec(&entry.what).map_or(0, |v| v.len()),
         };
         let size = size + ENTRY;
         let old = std::mem::replace(&mut entry.size, size);
@@ -687,6 +713,7 @@ impl Chat {
             }
             self.size -= first.size;
             self.entries.pop_front();
+            self.dropped = true;
         }
     }
 
@@ -724,6 +751,7 @@ impl Chat {
         let head = json!({
             "t": "chat",
             "anew": anew,
+            "dropped": self.dropped,
             "first": self.entries.front().map_or(self.next, |e| e.n),
             "stage": self.stage,
             "seconds": self.since.elapsed().as_secs(),
@@ -766,6 +794,36 @@ impl Tool {
         }
     }
 
+    /// What is kept of it. It says how much it leaves out.
+    fn in_short(&self) -> Tool {
+        let mut tool = self.clone();
+        tool.title = in_part(&tool.title);
+        match &mut tool.input {
+            Value::Object(fields) => {
+                for text in fields.values_mut() {
+                    if let Value::String(text) = text {
+                        *text = in_part(text);
+                    }
+                }
+            }
+            Value::String(text) => *text = in_part(text),
+            _ => {}
+        }
+        for piece in &mut tool.content {
+            piece.shorten();
+        }
+        let rest = json!({"input": tool.input, "files": tool.places, "content": tool.content});
+        // Still too much: very many parts.
+        if rest.to_string().len() > LONG {
+            tool.input = Value::Null;
+            tool.places = vec![];
+            tool.content = vec![Piece::Text {
+                text: in_part(&format!("{rest:#}")),
+            }];
+        }
+        tool
+    }
+
     /// Takes over what an update names.
     fn change(&mut self, update: &Value) {
         for (name, field) in [
@@ -803,6 +861,21 @@ impl Tool {
 }
 
 impl Piece {
+    fn shorten(&mut self) {
+        match self {
+            Piece::Text { text } => *text = in_part(text),
+            Piece::Difference { old, new, .. } => {
+                if let Some(old) = old {
+                    if old.len() + new.len() > PART {
+                        (*old, *new) = what_differs(old, new);
+                    }
+                    *old = in_part(old);
+                }
+                *new = in_part(new);
+            }
+        }
+    }
+
     fn new(piece: &Value) -> Self {
         let text = |name: &str| piece[name].as_str().map(String::from);
         match piece["type"].as_str() {
@@ -819,6 +892,39 @@ impl Piece {
             },
         }
     }
+}
+
+/// The start and the end of a long text.
+fn in_part(text: &str) -> String {
+    if text.len() <= PART {
+        return text.into();
+    }
+    let start = text.floor_char_boundary(PART / 3);
+    let end = text.ceil_char_boundary(text.len() - PART / 3);
+    format!(
+        "{}\n… {} KB are left out here …\n{}",
+        &text[..start],
+        (end - start).div_ceil(1000),
+        &text[end..]
+    )
+}
+
+/// Both texts without the many lines before and after that are the same.
+fn what_differs(old: &str, new: &str) -> (String, String) {
+    let (a, b): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());
+    let same = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+    let after = a[same..].iter().rev().zip(b[same..].iter().rev());
+    let after = after.take_while(|(a, b)| a == b).count();
+    // Two lines stay, and one that says how many do not.
+    let less = |count: usize| if count > 3 { count - 2 } else { 0 };
+    let (start, end) = (less(same), less(after));
+    let part = |lines: &[&str]| {
+        let note = |count: usize| (count > 0).then(|| format!("… {count} lines that stay"));
+        let middle = lines[start..lines.len() - end].join("\n");
+        let parts = [note(start), Some(middle), note(end)];
+        parts.into_iter().flatten().collect::<Vec<_>>().join("\n")
+    };
+    (part(&a), part(&b))
 }
 
 /// The text of a piece of content. Of anything else, only what it is.
@@ -1049,6 +1155,95 @@ mod tests {
             talk.words(&much);
         }
         assert_eq!(talk.chat.entries[0].n, question);
+    }
+
+    #[test]
+    fn a_large_result_does_not_push_out_the_rest() {
+        let mut talk = Talk::new(json!({}));
+        talk.chat.say("first".into());
+        talk.words("answer");
+        let much = format!("start{}end", "ü".repeat(1_100_000));
+        let content = json!([{"type": "content", "content": {"type": "text", "text": much}}]);
+        talk.update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "read",
+            "rawInput": {"content": much}, "content": content}),
+        );
+        talk.words("after");
+        let news = talk.news();
+        assert_eq!(news.len(), 4);
+        for text in [&news[2]["input"]["content"], &news[2]["content"][0]["text"]] {
+            let text = text.as_str().unwrap();
+            assert!(text.len() < LONG && text.contains("KB are left out"));
+            assert!(text.starts_with("start") && text.ends_with("end"));
+        }
+        // A question leaves nothing out, but only while it is open.
+        talk.ask(9);
+        let news = talk.news();
+        assert_eq!(news[0]["tool"]["content"][0]["text"], much);
+        assert_eq!(talk.chat.entries.len(), 5);
+        let question = talk.chat.questions[0].0;
+        let option = "yes".into();
+        talk.chat.act(Act::Answer { question, option });
+        let news = talk.news();
+        assert!(news[0].to_string().len() < LONG);
+        assert_eq!(news[0]["answer"], "Yes");
+        assert_eq!(talk.chat.entries.len(), 5);
+        // Many small parts are as much as a large one.
+        let part =
+            json!({"type": "content", "content": {"type": "text", "text": "x".repeat(1000)}});
+        talk.update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed",
+            "content": vec![part; 3000]}),
+        );
+        assert_eq!(talk.chat.entries.len(), 5);
+        assert!(talk.news()[0].to_string().len() < LONG);
+    }
+
+    #[test]
+    fn a_small_change_of_a_large_file_stays_in_sight() {
+        let mut talk = Talk::new(json!({}));
+        let old = "the same line\n".repeat(100_000);
+        let new = format!("{old}new\n{old}");
+        talk.update(json!({"sessionUpdate": "tool_call", "toolCallId": "t",
+            "content": [{"type": "diff", "path": "/a", "oldText": old.repeat(2), "newText": new}]}));
+        let piece = talk.news()[0]["content"][0].clone();
+        let (old, new) = (
+            piece["old"].as_str().unwrap(),
+            piece["new"].as_str().unwrap(),
+        );
+        assert!(new.contains("\nnew\n") && !old.contains("new") && new.len() < 300);
+        assert_eq!(new.matches("lines that stay").count(), 2);
+    }
+
+    #[test]
+    fn it_says_that_something_was_dropped() {
+        let mut talk = Talk::new(json!({}));
+        talk.words("a");
+        assert_eq!(talk.chat.news().0["dropped"], false);
+        for _ in 0..20 {
+            talk.words(&"x".repeat(LONG));
+        }
+        assert_eq!(talk.chat.news().0["dropped"], true);
+    }
+
+    #[test]
+    fn only_the_introduction_is_left_out_of_old_messages() {
+        let intro = crate::core::agent::introduction("/a. b/ade");
+        let start = intro.split("Run").next().unwrap();
+        for (old, shown) in [
+            (intro.clone(), None),
+            (format!("{intro}my question"), Some("my question")),
+            (format!("{intro}\n\nmy question"), Some("my question")),
+            // Whoever wrote this, nothing is lost.
+            (format!("{start}x"), Some(&*format!("{start}x"))),
+        ] {
+            let mut talk = Talk::starting(Some("c"));
+            talk.result(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}));
+            let content = json!({"type": "text", "text": old});
+            talk.update(json!({"sessionUpdate": "user_message_chunk", "content": content}));
+            let news = talk.news();
+            assert_eq!(news.first().and_then(|e| e["text"].as_str()), shown);
+        }
     }
 
     #[test]
