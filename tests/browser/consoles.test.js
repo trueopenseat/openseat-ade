@@ -96,7 +96,8 @@ test('consoles', { concurrency: 3 }, async t => {
       await s.page.locator('#screens .open').click()
       for (let i = 0; i < 3; i++) await s.page.keyboard.press('Backspace')
       await s.page.keyboard.press('Enter')
-      await s.mode('free')
+      // Once code runs again, the Enter is dealt with, and "busy" below means the long code.
+      while ((await s.run('1')).code) await s.page.waitForTimeout(50)
 
       const long = s.run(l.wait)
       await s.mode('busy')
