@@ -23,9 +23,25 @@ pub struct Agent {
 struct File {
     #[serde(default)]
     agent: BTreeMap<String, Agent>,
+    #[serde(default)]
+    console: BTreeMap<String, Own>,
+}
+
+/// Another command for a console.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Own {
+    command: Vec<String>,
 }
 
 pub type Agents = BTreeMap<String, Agent>;
+pub type Consoles = BTreeMap<String, Vec<String>>;
+
+#[derive(Debug, Default)]
+pub struct Config {
+    pub agents: Agents,
+    pub consoles: Consoles,
+}
 
 fn words(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
@@ -52,9 +68,9 @@ fn built_in() -> Agents {
     ])
 }
 
-/// Reads the agents. Built-in ones are left out when they are not installed;
+/// Reads the configuration. Built-in agents are left out when they are not installed;
 /// the person's own always stay, so that a mistake in them shows.
-pub fn agents(file: Option<&Path>) -> Result<Agents, String> {
+pub fn read(file: Option<&Path>) -> Result<Config, String> {
     let (path, named) = match file {
         Some(path) => (path.to_path_buf(), true),
         None => (
@@ -70,18 +86,37 @@ pub fn agents(file: Option<&Path>) -> Result<Agents, String> {
     let own = parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut all = built_in();
     all.retain(|_, agent| installed(&agent.command[0]));
-    all.extend(own);
-    Ok(all)
+    all.extend(own.agents);
+    Ok(Config {
+        agents: all,
+        consoles: own.consoles,
+    })
 }
 
-fn parse(text: &str) -> Result<Agents, String> {
+fn parse(text: &str) -> Result<Config, String> {
     let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
     for (name, agent) in &file.agent {
         if agent.command.first().is_none_or(|c| c.is_empty()) {
             return Err(format!("agent.{name}: command is empty"));
         }
     }
-    Ok(file.agent)
+    for (name, own) in &file.console {
+        if crate::lang::find(name).is_none() {
+            let known: Vec<&str> = crate::lang::LANGS.iter().map(|l| l.name).collect();
+            return Err(format!(
+                "console.{name}: there are only {}",
+                known.join(", ")
+            ));
+        }
+        if own.command.first().is_none_or(|c| c.is_empty()) {
+            return Err(format!("console.{name}: command is empty"));
+        }
+    }
+    let consoles = file.console.into_iter().map(|(n, own)| (n, own.command));
+    Ok(Config {
+        agents: file.agent,
+        consoles: consoles.collect(),
+    })
 }
 
 /// Whether a command can be started, looked up as a shell would.
@@ -150,7 +185,9 @@ mod tests {
 
     #[test]
     fn a_command_is_enough() {
-        let own = parse("[agent.mine]\ncommand = [\"mine\", \"-x\"]").unwrap();
+        let own = parse("[agent.mine]\ncommand = [\"mine\", \"-x\"]")
+            .unwrap()
+            .agents;
         assert_eq!(own["mine"].command, ["mine", "-x"]);
         assert!(own["mine"].intro.is_empty());
     }
@@ -161,6 +198,8 @@ mod tests {
         assert!(unknown.contains("intro_text"), "{unknown}");
         let empty = parse("[agent.mine]\ncommand = []").unwrap_err();
         assert!(empty.contains("agent.mine"), "{empty}");
+        let none = parse("[console.cobol]\ncommand = [\"x\"]").unwrap_err();
+        assert!(none.contains("cobol"), "{none}");
     }
 
     #[test]

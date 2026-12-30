@@ -12,31 +12,125 @@ let session = null
 let item = null // the message that is shown, kept for a frame that is not ready yet
 let frameReady = false
 let selection = ''
-let quiet = 0 // while old output is written, the terminal must not answer it
+
 let trying = 0 // the message whose arrival in the terminal is awaited
 
 const send = message => {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
 }
 
-// The terminal
+// The terminals: the agent's, and one for each console
 
-const terminal = new Terminal({ fontSize: 13, scrollback: 10000, theme: { background: '#14181f' } })
-terminal.open($('terminal'))
-terminal.onData(d => { if (!quiet) send({ t: 'input', d }) })
-terminal.onBinary(d => { if (!quiet) send({ t: 'input', d }) })
-
-function fit() {
-  const box = $('terminal')
-  const row = box.querySelector('.xterm-screen')
-  if (!row || !terminal.cols || !box.clientWidth) return
-  const cell = { width: row.offsetWidth / terminal.cols, height: row.offsetHeight / terminal.rows }
-  if (!cell.width || !cell.height) return
-  const cols = Math.max(20, Math.floor((box.clientWidth - 24) / cell.width))
-  const rows = Math.max(5, Math.floor((box.clientHeight - 8) / cell.height))
-  if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows)
+/** `name` is null for the agent. */
+function makeTerminal(box, name) {
+  const t = new Terminal({ fontSize: 13, scrollback: 10000, theme: { background: '#14181f' } })
+  const term = name ? { term: name } : {}
+  t.open(box)
+  t.quiet = 0 // while old output is written, the terminal must not answer it
+  t.onData(d => { if (!t.quiet) send({ t: 'input', ...term, d }) })
+  t.onBinary(d => { if (!t.quiet) send({ t: 'input', ...term, d }) })
+  t.onResize(({ rows, cols }) => send({ t: 'resize', ...term, rows, cols }))
+  t.fit = () => {
+    const row = box.querySelector('.xterm-screen')
+    if (!row || !t.cols || !box.clientWidth) return
+    const cell = { width: row.offsetWidth / t.cols, height: row.offsetHeight / t.rows }
+    if (!cell.width || !cell.height) return
+    const cols = Math.max(20, Math.floor((box.clientWidth - 24) / cell.width))
+    const rows = Math.max(2, Math.floor((box.clientHeight - 8) / cell.height))
+    if (cols !== t.cols || rows !== t.rows) t.resize(cols, rows)
+  }
+  t.tellSize = () => send({ t: 'resize', ...term, rows: t.rows, cols: t.cols })
+  t.take = (body, past) => {
+    if (!past) return t.write(body)
+    t.reset()
+    t.quiet++
+    t.write(body, () => t.quiet--)
+  }
+  new ResizeObserver(() => t.fit()).observe(box)
+  return t
 }
-terminal.onResize(({ rows, cols }) => send({ t: 'resize', rows, cols }))
+const terminal = makeTerminal($('terminal'), null)
+
+// The consoles, in the lower part of the panel
+
+const consoles = new Map() // name: { terminal, box, mode, title }
+let open = null
+const titleOf = name => session?.consoles.find(c => c.name === name)?.title ?? name
+
+function consoleOf(name) {
+  let c = consoles.get(name)
+  if (!c) {
+    const box = document.createElement('div')
+    $('screens').append(box)
+    $('dock').hidden = false // it needs a size
+    c = { box, mode: 'starting', terminal: makeTerminal(box, name) }
+    consoles.set(name, c)
+  }
+  return c
+}
+
+function showConsole(name) {
+  open = name
+  $('dock').hidden = $('edge').hidden = !name
+  $('tabs').querySelector('[data-tab=console]').hidden = !name
+  if (!name && main.dataset.tab === 'console') tab('panel')
+  for (const [n, c] of consoles) c.box.className = n === name ? 'open' : ''
+  if (name) consoles.get(name).terminal.fit()
+  drawBar()
+}
+
+function drawBar() {
+  const c = consoles.get(open)
+  $('opens').replaceChildren(...(session?.consoles ?? []).filter(s => s.name !== open).map(({ name, title }) =>
+    button(title, () => openConsole(name))))
+  if (!c) return
+  $('names').replaceChildren(...[...consoles.keys()].map(name => {
+    const b = button(titleOf(name), () => showConsole(name))
+    b.setAttribute('aria-current', name === open)
+    return b
+  }))
+  $('mode').textContent = c.mode
+  $('interrupt').hidden = c.mode === 'ended'
+  $('interrupt').disabled = c.mode !== 'busy'
+  $('again').hidden = c.mode !== 'ended'
+}
+
+/** The person opens a console. */
+function openConsole(name) {
+  if (!consoles.has(name)) {
+    consoleOf(name)
+    send({ t: 'console', name, do: 'start' })
+  }
+  showConsole(name)
+  tab('console')
+  consoles.get(name).terminal.focus()
+}
+$('hide').onclick = () => showConsole(null)
+$('interrupt').onclick = () => {
+  send({ t: 'console', name: open, do: 'interrupt' })
+  consoles.get(open).terminal.focus()
+}
+$('again').onclick = () => {
+  consoles.get(open).terminal.reset()
+  send({ t: 'console', name: open, do: 'start' })
+}
+
+const dock = percent => {
+  document.documentElement.style.setProperty('--dock', Math.min(85, Math.max(12, percent)) + '%')
+}
+$('edge').onpointerdown = e => {
+  $('edge').setPointerCapture(e.pointerId)
+  main.classList.add('dragging', 'edge')
+}
+$('edge').onpointermove = e => {
+  const box = $('panel').getBoundingClientRect()
+  if (main.classList.contains('edge')) dock((box.bottom - e.clientY) / box.height * 100)
+}
+$('edge').onpointerup = $('edge').onpointercancel = () => main.classList.remove('dragging', 'edge')
+$('edge').onkeydown = e => {
+  const by = { ArrowUp: 4, ArrowDown: -4 }[e.key]
+  if (by) dock($('dock').clientHeight / $('panel').clientHeight * 100 + by)
+}
 
 const keys = {
   enter: '\r', esc: '\x1b', tab: '\t', stop: '\x03', up: 'A', down: 'B', right: 'C', left: 'D',
@@ -45,7 +139,9 @@ for (const button of $('keys').children) {
   button.onclick = () => {
     const d = keys[button.dataset.key]
     const arrow = /^[A-D]$/.test(d)
-    send({ t: 'input', d: arrow ? (terminal.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[') + d : d })
+    const at = main.dataset.tab === 'console' && open ? { term: open } : {}
+    const { modes } = at.term ? consoles.get(open).terminal : terminal
+    send({ t: 'input', ...at, d: arrow ? (modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[') + d : d })
   }
 }
 
@@ -207,6 +303,11 @@ function commands() {
     selection && ['Ask about selection', () => $('ask').onclick()],
     item?.head.back && ['Back', () => $('back').onclick()],
     item?.head.forward && ['Forward', () => $('forward').onclick()],
+    ...(session?.consoles ?? []).map(({ name, title }) => [`Open ${title}`, () => openConsole(name)]),
+    open && ['Hide the console', () => showConsole(null)],
+    consoles.get(open)?.mode === 'busy' && [`Interrupt ${titleOf(open)}`, () => $('interrupt').onclick()],
+    ...[...consoles].filter(([, c]) => c.mode !== 'ended').map(([name]) =>
+      [`End ${titleOf(name)}`, () => send({ t: 'console', name, do: 'end' })]),
     ['History', () => find(false)],
     running && session.intro && ['Tell the agent about the panel', () => say('')],
     running && ['Stop the agent', () => send({ t: 'stop' })],
@@ -279,9 +380,21 @@ $('finder').onkeydown = e => {
   ;(to < 1 ? $('find') : names[Math.min(names.length - 1, to)])?.focus()
 }
 
+// Questions of the program: what the agent wants and may only do after a yes
+const wishes = {
+  run: 'Let the agent run code in consoles? It runs as you, also outside the limits that the agent has of its own.',
+  history: 'Let the agent see everything that was shown in this folder, also in earlier sessions?',
+}
+let asked = []
+
+function ask(what) {
+  if (what && !asked.includes(what)) asked.push(what)
+  $('question').hidden = !asked.length
+  $('wish').textContent = wishes[asked[0]] ?? ''
+}
 const answer = allow => () => {
-  $('question').hidden = true
-  send({ t: 'answer', allow })
+  send({ t: 'answer', what: asked.shift(), allow })
+  ask()
 }
 $('allow').onclick = answer(true)
 $('deny').onclick = answer(false)
@@ -314,7 +427,7 @@ $('divider').onpointerdown = e => {
   main.classList.add('dragging')
 }
 $('divider').onpointermove = e => {
-  if (main.classList.contains('dragging')) split(e.clientX / innerWidth * 100)
+  if (main.classList.contains('dragging') && !main.classList.contains('edge')) split(e.clientX / innerWidth * 100)
 }
 $('divider').onpointerup = $('divider').onpointercancel = () => main.classList.remove('dragging')
 $('divider').onkeydown = e => {
@@ -325,9 +438,8 @@ $('divider').onkeydown = e => {
 let settle = 0
 new ResizeObserver(() => {
   clearTimeout(settle)
-  settle = setTimeout(() => { fit(); screenChanged() }, 60)
-}).observe(main)
-new ResizeObserver(() => fit()).observe($('terminal'))
+  settle = setTimeout(screenChanged, 60)
+}).observe($('view'))
 
 // What the program tells
 
@@ -371,15 +483,25 @@ function showSession(s) {
 function hear(head, body) {
   switch (head.t) {
     case 'session':
-      $('question').hidden = true
-      return showSession(head)
+      asked = []
+      ask()
+      showSession(head)
+      return drawBar()
     case 'output':
-      if (head.past) {
-        terminal.reset()
-        quiet++
-        terminal.write(body, () => quiet--)
-      } else terminal.write(body)
+      (head.term ? consoleOf(head.term).terminal : terminal).take(body, head.past)
       return
+    case 'console': {
+      const isNew = !consoles.has(head.name) || !open
+      const c = consoleOf(head.name)
+      c.mode = head.mode
+      if (head.mode === 'starting' || !c.told) {
+        c.told = true
+        if (isNew || head.mode === 'starting') showConsole(head.name)
+        c.terminal.fit()
+        c.terminal.tellSize()
+      }
+      return drawBar()
+    }
     case 'typed': return confirmTyped(head.text)
     case 'item': {
       const again = item?.head.id === head.id
@@ -406,8 +528,7 @@ function hear(head, body) {
       $('ask').hidden = $('back').disabled = $('forward').disabled = true
       return
     case 'ask':
-      $('question').hidden = false
-      return
+      return ask(head.what)
     case 'report': return $('frame').contentWindow.postMessage({ t: 'report' }, '*')
     case 'files':
       $('files').hidden = !head.files.length
@@ -445,8 +566,8 @@ function connect() {
   mine.onopen = () => {
     mine.send(JSON.stringify({ t: 'key', key }))
     screenChanged()
-    fit()
-    send({ t: 'resize', rows: terminal.rows, cols: terminal.cols })
+    terminal.fit()
+    terminal.tellSize()
   }
   mine.onmessage = e => {
     if (socket !== mine) return
@@ -469,5 +590,5 @@ function connect() {
 
 addEventListener('hashchange', () => location.reload())
 tab('chat')
-fit()
+terminal.fit()
 connect()

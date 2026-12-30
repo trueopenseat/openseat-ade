@@ -3,7 +3,9 @@
 mod app;
 mod client;
 mod config;
+mod console;
 mod history;
+mod lang;
 mod mailbox;
 mod server;
 mod term;
@@ -123,7 +125,8 @@ async fn serve(options: Options) -> Result<(), String> {
         .ok()
         .filter(|f| f.is_dir())
         .ok_or(format!("{} is not a folder", folder.display()))?;
-    let agents = config::agents(options.config.as_deref())?;
+    let config = config::read(options.config.as_deref())?;
+    let agents = &config.agents;
     if agents.is_empty() {
         return Err(
             "no agent was found. Install one, or name its command in the configuration.".into(),
@@ -155,7 +158,7 @@ async fn serve(options: Options) -> Result<(), String> {
         mailbox::Mailbox::create().map_err(|e| format!("cannot make a folder in /tmp: {e}"))?;
     let app = app::App::new(
         folder,
-        agents,
+        config,
         agent,
         mailbox.command(),
         &config::history_dir(),
@@ -175,10 +178,23 @@ async fn serve(options: Options) -> Result<(), String> {
             let app = answers.clone();
             async move { app.answer(request, body).await }
         }) => r.map_err(|e| e.to_string()),
-        () = any(&mut signals) => Ok(()),
+        () = leave(&mut signals, &app) => Ok(()),
     };
     app.close().await;
     result
+}
+
+/// The first signal ends the program, unless a console is at work.
+async fn leave(signals: &mut [tokio::signal::unix::Signal], app: &app::App) {
+    any(signals).await;
+    let busy = app.busy();
+    if !busy.is_empty() {
+        eprintln!(
+            "{} is still at work. Press Ctrl-C again to end it.",
+            busy.join(" and ")
+        );
+        any(signals).await;
+    }
 }
 
 async fn any(signals: &mut [tokio::signal::unix::Signal]) {

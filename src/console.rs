@@ -1,0 +1,557 @@
+//! A console that the person and the agent share: one process in a terminal.
+//!
+//! Its start file puts invisible marks into the output, which tell when it is
+//! ready and where the agent's code begins and ends.
+
+use crate::term::Term;
+use serde::Deserialize;
+use std::path::PathBuf;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const MARK: &[u8] = b"\x1b]777;ade;";
+/// Another way to write a mark, for line editors that stumble over the first:
+/// U+2063, which is invisible, three times before the name and once after it.
+/// There, no name means `ready`.
+const SOFT: &[u8] = "\u{2063}\u{2063}\u{2063}".as_bytes();
+const SOFT_END: &[u8] = "\u{2063}".as_bytes();
+/// The longest name of a mark; typed code is in some.
+const MARK_MOST: usize = 1 << 17;
+/// Output that is kept for the agent.
+const KEEP: usize = 4 << 20;
+/// The largest message of a console.
+const MESSAGE: u64 = 64 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Starting,
+    Ready,
+    Busy,
+    Ended,
+}
+
+/// Code of the agent that was handed to the console.
+#[derive(Debug, Default)]
+pub struct Run {
+    pub number: u32,
+    from: Option<usize>,
+    to: Option<usize>,
+    /// `ok`, `error` or `stopped`, as the console says.
+    pub how: Option<String>,
+}
+
+impl Run {
+    pub fn finished(&self) -> bool {
+        self.to.is_some()
+    }
+}
+
+pub struct Console {
+    pub term: Option<Term>,
+    pub dir: PathBuf,
+    pub mode: Mode,
+    /// The person has typed something that is not sent yet.
+    pub typing: bool,
+    pub run: Option<Run>,
+    /// What appeared in the panel since the agent looked last.
+    pub shown: Vec<u64>,
+    pub size: (u16, u16),
+    /// Tells this process from an earlier one.
+    pub start: u32,
+    /// The last plot: its page in the console and its entry in the history.
+    pub plot: Option<(u64, u64)>,
+    held: Vec<u8>,
+    log: Vec<u8>,
+    /// What was cut from the front of the log.
+    cut: usize,
+    seen: usize,
+    /// Where the last main prompt stands.
+    prompt: usize,
+    /// Where it stood first, before a line editor drew it again.
+    first: Option<usize>,
+    /// What was typed is no whole expression yet.
+    more: bool,
+}
+
+impl Console {
+    pub fn new(dir: PathBuf, size: (u16, u16)) -> Self {
+        Console {
+            term: None,
+            dir,
+            mode: Mode::Starting,
+            typing: false,
+            run: None,
+            shown: vec![],
+            size,
+            start: 0,
+            plot: None,
+            held: vec![],
+            log: vec![],
+            cut: 0,
+            seen: 0,
+            prompt: 0,
+            first: None,
+            more: false,
+        }
+    }
+
+    fn end(&self) -> usize {
+        self.cut + self.log.len()
+    }
+
+    /// Takes output, and gives back what the terminal shows of it.
+    pub fn output(&mut self, data: &[u8]) -> Vec<u8> {
+        self.held.extend_from_slice(data);
+        let mut shown = vec![];
+        let starts = |held: &[u8]| held.starts_with(MARK) || held.starts_with(SOFT);
+        loop {
+            let held = &self.held;
+            let Some(at) = (0..held.len()).find(|n| starts(&held[*n..])) else {
+                // The start of a mark may stand at the end.
+                let part = |n: &usize| {
+                    let rest = &held[*n..];
+                    MARK.starts_with(rest) || SOFT.starts_with(rest)
+                };
+                let from = held.len().saturating_sub(MARK.len());
+                let keep = (from..held.len()).find(part).unwrap_or(held.len());
+                let rest = self.held.split_off(keep);
+                self.pass(&mut shown);
+                self.held = rest;
+                break;
+            };
+            let soft = held[at..].starts_with(SOFT);
+            let (after, ends): (usize, &[&[u8]]) = match soft {
+                true => (at + SOFT.len(), &[SOFT_END]),
+                false => (at + MARK.len(), &[b"\x07", b"\x1b\\"]),
+            };
+            let body = &held[after..];
+            let end = (0..body.len().min(MARK_MOST)).find_map(|n| {
+                let end = ends.iter().find(|e| body[n..].starts_with(e))?;
+                Some((n, end.len()))
+            });
+            let Some((length, end)) = end else {
+                let waits = body.len() < MARK_MOST;
+                // If it is so long, it is none of ours.
+                let rest = self.held.split_off(if waits { at } else { after });
+                self.pass(&mut shown);
+                self.held = rest;
+                if waits {
+                    break;
+                }
+                continue;
+            };
+            let mut name = body[..length].to_vec();
+            if name.is_empty() && soft {
+                name = b"ready".to_vec();
+            }
+            let rest = self.held.split_off(after + length + end);
+            self.held.truncate(at);
+            self.pass(&mut shown);
+            self.held = rest;
+            self.mark(&name);
+        }
+        shown
+    }
+
+    /// Lets the held text go to the terminal and the log.
+    fn pass(&mut self, shown: &mut Vec<u8>) {
+        shown.extend_from_slice(&self.held);
+        self.log.append(&mut self.held);
+        // In larger steps, because it moves everything.
+        if self.log.len() > KEEP + (KEEP >> 2) {
+            let over = self.log.len() - KEEP;
+            self.log.drain(..over);
+            self.cut += over;
+        }
+    }
+
+    fn mark(&mut self, name: &[u8]) {
+        let end = self.end();
+        let run = self.run.as_mut().filter(|r| !r.finished());
+        match (name, run) {
+            (b"start", Some(run)) => {
+                run.from = Some(end);
+                self.first = None;
+                self.mode = Mode::Busy;
+            }
+            (b"more", _) => self.more = true,
+            // The prompt for the rest of an expression.
+            (b"ready", _) if std::mem::take(&mut self.more) => self.mode = Mode::Busy,
+            (b"ready", _) => {
+                // An empty prompt that is drawn again stands for the old one.
+                let old = self.prompt.saturating_sub(self.cut).min(self.log.len());
+                let again = self.mode == Mode::Ready && !self.typing;
+                if again && !self.log[old..].contains(&b'\n') {
+                    self.log.truncate(old);
+                }
+                let end = self.end();
+                self.prompt = end;
+                self.first.get_or_insert(end);
+                self.mode = Mode::Ready;
+                let run = self.run.as_mut().filter(|r| !r.finished());
+                if let Some(run) = run.filter(|r| r.from.is_some()) {
+                    run.to = Some(end);
+                }
+            }
+            _ => {
+                if let Some(code) = name.strip_prefix(b"code;").and_then(unhex) {
+                    // In place of all that the line editor has drawn.
+                    let first = self.first.take().unwrap_or(end);
+                    self.log.truncate(first.saturating_sub(self.cut));
+                    self.seen = self.seen.min(first);
+                    let code = String::from_utf8_lossy(&code)
+                        .trim_end()
+                        .replace('\n', "\n+ ");
+                    self.log.extend(format!("> {code}\n").into_bytes());
+                    self.mode = Mode::Busy;
+                }
+            }
+        }
+    }
+
+    /// The person types.
+    pub fn typed(&mut self, data: &str) {
+        if is_answer(data) {
+            if let Some(term) = &self.term {
+                term.input(data);
+            }
+            return;
+        }
+        let sent = data.rfind(['\r', '\n']);
+        if sent.is_some() && self.mode == Mode::Ready {
+            self.mode = Mode::Busy;
+        }
+        // Ctrl-C clears the line; the prompt may stay as it is.
+        self.typing = match sent.max(data.rfind('\x03')) {
+            Some(at) => at + 1 < data.len(),
+            None => self.typing || !data.is_empty(),
+        };
+        if let Some(term) = &self.term {
+            term.input(data);
+        }
+    }
+
+    /// Hands over code; its number has been made into a file already.
+    pub fn start_run(&mut self, number: u32, call: &str) {
+        self.run = Some(Run {
+            number,
+            ..Run::default()
+        });
+        self.mode = Mode::Busy;
+        if let Some(term) = &self.term {
+            term.input(format!("{call}\r"));
+        }
+    }
+
+    pub fn ended(&mut self) {
+        self.mode = Mode::Ended;
+        self.typing = false;
+        let end = self.end();
+        if let Some(run) = self.run.as_mut().filter(|r| !r.finished()) {
+            run.from.get_or_insert(end);
+            run.to = Some(end);
+        }
+    }
+
+    fn plain(&self, from: usize, to: usize) -> String {
+        let at = |n: usize| n.saturating_sub(self.cut).min(self.log.len());
+        let text = plain(
+            &self.log[at(from)..at(to).max(at(from))],
+            self.size.1.into(),
+        );
+        if from < self.cut {
+            format!("[the beginning is no longer there]\n{text}")
+        } else {
+            text
+        }
+    }
+
+    /// What happened since the agent looked last.
+    pub fn news(&mut self) -> String {
+        // An empty prompt is no news.
+        let empty = self.mode == Mode::Ready && !self.typing;
+        let end = if empty { self.prompt } else { self.end() };
+        let text = self.plain(self.seen.min(end), end);
+        self.seen = end;
+        text.trim_end().trim_matches('\n').into()
+    }
+
+    /// What the last code of the agent has printed until now.
+    pub fn result(&mut self) -> String {
+        let end = self.end();
+        let Some(run) = &self.run else {
+            return String::new();
+        };
+        let from = run.from.unwrap_or(end);
+        let to = run.to.unwrap_or(end);
+        self.seen = self.seen.max(to);
+        self.plain(from, to).trim_end().into()
+    }
+}
+
+/// Whether the terminal itself has sent this, because the console asked for
+/// its colours or the place of the cursor.
+fn is_answer(data: &str) -> bool {
+    let body = |start: &str| data.strip_prefix(start);
+    let numbers = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit() || b";?>$".contains(&b))
+    };
+    body("\x1b]").is_some()
+        || body("\x1bP").is_some()
+        || body("\x1b[").is_some_and(|s| {
+            matches!(s, "I" | "O") || s.strip_suffix(['R', 'c', 'n', 'y']).is_some_and(numbers)
+        })
+}
+
+fn unhex(text: &[u8]) -> Option<Vec<u8>> {
+    let digit = |b: u8| char::from(b).to_digit(16).map(|d| d as u8);
+    let pair = |p: &[u8]| Some(digit(p[0])? << 4 | digit(*p.get(1)?)?);
+    text.chunks(2).map(pair).collect()
+}
+
+/// The text that a terminal of this width shows, without colours, and with
+/// corrections of the line editor carried out.
+fn plain(data: &[u8], width: usize) -> String {
+    let text = String::from_utf8_lossy(data);
+    let mut out = String::new();
+    let mut line: Vec<char> = vec![];
+    // The line on the screen may be a later part of a long line.
+    let (mut base, mut column) = (0usize, 0usize);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => {
+                out.extend(line.drain(..));
+                out.truncate(out.trim_end_matches(' ').len());
+                out.push('\n');
+                (base, column) = (0, 0);
+            }
+            '\r' => column = 0,
+            '\x08' => column = column.saturating_sub(1),
+            '\x1b' => match chars.next() {
+                Some('[') => {
+                    let mut number = String::new();
+                    let mut end = ' ';
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            end = c;
+                            break;
+                        }
+                        number.push(c);
+                    }
+                    let n = number.parse::<usize>().unwrap_or(0);
+                    match end {
+                        'K' | 'J' if n == 0 => line.truncate(base + column),
+                        'C' => column += n.clamp(1, width),
+                        'D' => column = column.saturating_sub(n.max(1)),
+                        '@' => {
+                            let at = (base + column).min(line.len());
+                            line.splice(at..at, std::iter::repeat_n(' ', n.max(1).min(width)));
+                        }
+                        'P' => {
+                            let from = (base + column).min(line.len());
+                            let to = (from + n.max(1)).min(line.len());
+                            line.drain(from..to);
+                        }
+                        _ => {}
+                    }
+                }
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || c == '\x1b' && chars.next_if_eq(&'\\').is_some() {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            c if c.is_control() && c != '\t' => {}
+            c => {
+                if column >= width {
+                    base += width;
+                    column = 0;
+                }
+                let at = base + column;
+                if line.len() <= at {
+                    line.resize(at + 1, ' ');
+                }
+                line[at] = c;
+                column += 1;
+            }
+        }
+    }
+    out.extend(line);
+    out
+}
+
+/// What the start file of a console sends.
+#[derive(Debug, Deserialize)]
+pub struct Message {
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub page: u64,
+    #[serde(default)]
+    pub how: String,
+    /// Only for plots, if they are no PNG.
+    #[serde(default)]
+    pub mime: String,
+}
+
+/// Waits for the console, checks its key, and passes its messages on. The
+/// form is that of a nanomessage pair over TCP.
+pub async fn listen(listener: TcpListener, key: String, tell: impl Fn(Message, Vec<u8>)) {
+    while let Ok((stream, _)) = listener.accept().await {
+        let time = std::time::Duration::from_secs(5);
+        if let Ok(Some(mut stream)) = tokio::time::timeout(time, greet(stream, &key)).await {
+            while let Some(message) = receive(&mut stream, MESSAGE).await {
+                let Some((head, body)) = crate::wire::unpack(&message) else {
+                    break;
+                };
+                let Ok(head) = serde_json::from_slice(head) else {
+                    break;
+                };
+                tell(head, body.to_vec());
+            }
+            return;
+        }
+    }
+}
+
+const GREETING: [u8; 8] = [0, b'S', b'P', 0, 0, 0x10, 0, 0];
+
+async fn greet(mut stream: TcpStream, key: &str) -> Option<TcpStream> {
+    stream.write_all(&GREETING).await.ok()?;
+    let mut theirs = [0; 8];
+    stream.read_exact(&mut theirs).await.ok()?;
+    if theirs != GREETING {
+        return None;
+    }
+    let given = receive(&mut stream, 256).await?;
+    crate::server::same(&String::from_utf8_lossy(&given), key).then_some(stream)
+}
+
+async fn receive(stream: &mut TcpStream, most: u64) -> Option<Vec<u8>> {
+    let length = stream.read_u64().await.ok().filter(|n| *n <= most)?;
+    let mut data = vec![];
+    let read = stream.take(length).read_to_end(&mut data).await.ok()?;
+    (read as u64 == length).then_some(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn console() -> Console {
+        Console::new("/".into(), (24, 80))
+    }
+
+    #[test]
+    fn marks_never_show_wherever_they_are_split() {
+        let data = b"a\x1b]777;ade;ready\x1b\\> \x1b]0;title\x07b\x1b[1mc";
+        for size in 1..data.len() {
+            let mut c = console();
+            let shown: Vec<u8> = data.chunks(size).flat_map(|d| c.output(d)).collect();
+            assert_eq!(shown, b"a> \x1b]0;title\x07b\x1b[1mc", "in steps of {size}");
+            assert_eq!(c.mode, Mode::Ready);
+        }
+    }
+
+    #[test]
+    fn the_soft_mark_works_as_well() {
+        let data = "a\r\n\u{2063}\u{2063}\u{2063}\u{2063}iex> ".as_bytes();
+        for size in 1..data.len() {
+            let mut c = console();
+            let shown: Vec<u8> = data.chunks(size).flat_map(|d| c.output(d)).collect();
+            assert_eq!(shown, b"a\r\niex> ", "in steps of {size}");
+            assert_eq!((c.mode, c.news().as_str()), (Mode::Ready, "a"));
+        }
+    }
+
+    #[test]
+    fn a_run_ends_with_the_prompt_after_its_end() {
+        let mut c = console();
+        c.output(b"\x1b]777;ade;ready\x07> ");
+        c.start_run(1, ".ade(1)");
+        c.output(b".ade(1)\r\n\x1b]777;ade;start\x07> log(-1)\r\n[1] NaN\r\n");
+        assert!(!c.run.as_ref().unwrap().finished());
+        c.output(b"Warning message:\r\nNaNs produced\r\n\x1b]777;ade;ready\x07> ");
+        assert!(c.run.as_ref().unwrap().finished());
+        assert_eq!(
+            c.result(),
+            "> log(-1)\n[1] NaN\nWarning message:\nNaNs produced"
+        );
+        assert_eq!(c.news(), "");
+        c.typed("x <- 1\r");
+        c.output(b"x <- 1\r\n\x1b]777;ade;ready\x07> ");
+        assert_eq!(c.news(), "> x <- 1");
+    }
+
+    #[test]
+    fn a_drawn_again_prompt_is_not_free_while_the_person_types() {
+        let mut c = console();
+        c.output(b"\x1b]777;ade;ready\x07> ");
+        c.typed("mea");
+        c.output(b"mea\r\x1b]777;ade;ready\x07> mea");
+        assert!(c.typing);
+        c.typed("n(1)\r");
+        assert_eq!((c.typing, c.mode), (false, Mode::Busy));
+        // Typed ahead, before the console is ready again.
+        c.typed("y");
+        c.output(b"\x1b]777;ade;ready\x07> y");
+        assert_eq!((c.typing, c.mode), (true, Mode::Ready));
+        c.typed("\x03");
+        assert!(!c.typing);
+    }
+
+    #[test]
+    fn typed_code_stands_for_what_the_editor_drew() {
+        let mut c = console();
+        c.output(b"\x1b]777;ade;ready\x07In [1]: ");
+        c.typed("\x1b[3;9R");
+        assert!(!c.typing);
+        c.typed("1+1\r");
+        // The prompt is drawn once more after Enter.
+        c.output(b"\x1b[2D\x1b[J\x1b]777;ade;ready\x07In [1]: 1+1\r\n");
+        c.output(b"\x1b]777;ade;code;312b31\x07");
+        assert_eq!(c.mode, Mode::Busy);
+        c.output(b"Out[1]: 2\r\n\x1b]777;ade;ready\x07In [2]: ");
+        assert_eq!(c.news(), "> 1+1\nOut[1]: 2");
+    }
+
+    #[test]
+    fn corrections_are_carried_out() {
+        assert_eq!(plain(b"meen\x08\x08an\x1b[K\n", 80), "mean\n");
+        assert_eq!(plain(b"\x1b[31mred\x1b[0m 50%\r100%\n", 80), "100%50%\n");
+        // The line editor goes on in the next row with a blank and a return.
+        assert_eq!(plain(b"abcde \rfgh\n", 5), "abcdefgh\n");
+    }
+
+    #[tokio::test]
+    async fn only_the_right_key_is_heard() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tell, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(listen(listener, "right".into(), move |m, body| {
+            let _ = tell.send((m.name, body));
+        }));
+        let frame = |b: &[u8]| [&(b.len() as u64).to_be_bytes()[..], b].concat();
+        let message = frame(b"{\"kind\":\"plot\",\"name\":\"n\"}\nxyz");
+        for key in ["wrong", "right"] {
+            let mut s = TcpStream::connect(address).await.unwrap();
+            let all = [&GREETING[..], &frame(key.as_bytes()), &message].concat();
+            s.write_all(&all).await.unwrap();
+            if key == "wrong" {
+                let mut rest = vec![];
+                let _ = s.read_to_end(&mut rest).await;
+                assert!(heard.try_recv().is_err());
+            } else {
+                assert_eq!(heard.recv().await.unwrap(), ("n".into(), b"xyz".to_vec()));
+                // Too large: the connection ends before the content is read.
+                s.write_all(&(MESSAGE + 1).to_be_bytes()).await.unwrap();
+                assert!(heard.recv().await.is_none());
+            }
+        }
+    }
+}

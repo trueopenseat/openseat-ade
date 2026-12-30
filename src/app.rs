@@ -1,12 +1,16 @@
 //! One session: a folder, its agent, and what the page shows.
 
-use crate::config::{self, Agents};
+mod consoles;
+
+use crate::config::{self, Agents, Config, Consoles};
+use crate::console::Console;
 use crate::history::{History, age};
 use crate::term::{Event, Term, end};
 use crate::wire::{Answer, Kind, Part, Request, What, pack};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,11 +31,21 @@ things there. Run `ade help` once before you start. If `ade` is not found, use {
 pub enum FromPage {
     Screen(Screen),
     Input {
+        /// The name of a console; without it, the agent.
+        #[serde(default)]
+        term: Option<String>,
         d: String,
     },
     Resize {
+        #[serde(default)]
+        term: Option<String>,
         rows: u16,
         cols: u16,
+    },
+    Console {
+        name: String,
+        #[serde(rename = "do")]
+        what: Do,
     },
     Message {
         text: String,
@@ -55,8 +69,9 @@ pub enum FromPage {
     Forget {
         id: u64,
     },
-    /// Whether the agent may see earlier sessions.
+    /// The person's answer to a question.
     Answer {
+        what: Ask,
         allow: bool,
     },
     Start {
@@ -66,6 +81,30 @@ pub enum FromPage {
         resume: bool,
     },
     Stop,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Do {
+    Start,
+    Interrupt,
+    End,
+}
+
+/// What the person has to allow, once in each session.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Ask {
+    /// To see earlier sessions.
+    History,
+    /// To run code in consoles.
+    Run,
+}
+
+#[derive(Default)]
+struct Consent {
+    answer: Option<bool>,
+    waiting: Vec<oneshot::Sender<bool>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -119,9 +158,10 @@ struct State {
 
     history: History,
     current: u64,
-    /// The person's answer to the question about earlier sessions.
-    allowed: Option<bool>,
-    asking: Vec<oneshot::Sender<bool>>,
+    consent: [Consent; 2],
+    consoles: BTreeMap<&'static str, Console>,
+    console_starts: u32,
+    runs_of_code: u32,
     drawn: Option<(u64, oneshot::Sender<Vec<String>>)>,
     reports: Vec<oneshot::Sender<()>>,
 }
@@ -129,6 +169,8 @@ struct State {
 pub struct App {
     folder: PathBuf,
     agents: Agents,
+    /// Commands from the configuration.
+    consoles: Consoles,
     command: PathBuf,
     state: Mutex<State>,
 }
@@ -136,7 +178,7 @@ pub struct App {
 impl App {
     pub fn new(
         folder: PathBuf,
-        agents: Agents,
+        config: Config,
         agent: Option<String>,
         command: PathBuf,
         history: &Path,
@@ -144,7 +186,8 @@ impl App {
         let history = History::open(history, &folder);
         Arc::new(App {
             folder,
-            agents,
+            agents: config.agents,
+            consoles: config.consoles,
             command,
             state: Mutex::new(State {
                 page: None,
@@ -163,8 +206,10 @@ impl App {
                 intro_due: false,
                 history,
                 current: 0,
-                allowed: None,
-                asking: vec![],
+                consent: Default::default(),
+                consoles: BTreeMap::new(),
+                console_starts: 0,
+                runs_of_code: 0,
                 drawn: None,
                 reports: vec![],
             }),
@@ -191,8 +236,12 @@ impl App {
         s.tell(json!({"t": "output", "past": true}), &past);
         let current = s.current;
         s.tell_item(current);
-        if s.allowed.is_none() && s.asking.iter().any(|a| !a.is_closed()) {
-            s.tell(json!({"t": "ask"}), &[]);
+        s.tell_consoles();
+        for what in [Ask::Run, Ask::History] {
+            let consent = &s.consent[what as usize];
+            if consent.waiting.iter().any(|a| !a.is_closed()) {
+                s.tell(json!({"t": "ask", "what": what}), &[]);
+            }
         }
         id
     }
@@ -212,9 +261,55 @@ impl App {
             return;
         }
         match message {
-            FromPage::Screen(screen) => s.screen = Some(screen),
-            FromPage::Input { d } => s.input(d),
-            FromPage::Resize { rows, cols } => {
+            FromPage::Screen(screen) => {
+                s.screen = Some(screen);
+                s.tell_plot_size();
+            }
+            FromPage::Input { term: None, d } => s.input(d),
+            FromPage::Input {
+                term: Some(name),
+                d,
+            } => {
+                if let Some(console) = s.consoles.get_mut(name.as_str()) {
+                    let before = console.mode;
+                    console.typed(&d);
+                    if console.mode != before {
+                        s.tell_console(&name);
+                    }
+                }
+            }
+            FromPage::Resize {
+                term: Some(name),
+                rows,
+                cols,
+            } => {
+                if let Some(console) = s.consoles.get_mut(name.as_str()) {
+                    console.size = (rows.clamp(2, 1000), cols.clamp(20, 1000));
+                    if let Some(term) = &console.term {
+                        term.resize(console.size.0, console.size.1);
+                    }
+                }
+            }
+            FromPage::Console { name, what } => {
+                let Some(lang) = crate::lang::find(&name) else {
+                    return;
+                };
+                match what {
+                    Do::Start => self.start_console(&mut s, lang),
+                    Do::Interrupt => s.interrupt(lang.name),
+                    Do::End => {
+                        if let Some(term) = s.consoles.get(lang.name).and_then(|c| c.term.as_ref())
+                        {
+                            tokio::spawn(end(term.group(), Duration::from_secs(5)));
+                        }
+                    }
+                }
+            }
+            FromPage::Resize {
+                term: None,
+                rows,
+                cols,
+            } => {
                 let (rows, cols) = (rows.clamp(2, 1000), cols.clamp(2, 1000));
                 s.size = Some((rows, cols));
                 if !s.started && s.agent.is_some() {
@@ -302,9 +397,10 @@ impl App {
                 s.tell_files();
                 s.tell_history();
             }
-            FromPage::Answer { allow } => {
-                s.allowed = Some(allow);
-                for tell in s.asking.drain(..) {
+            FromPage::Answer { what, allow } => {
+                let consent = &mut s.consent[what as usize];
+                consent.answer = Some(allow);
+                for tell in consent.waiting.drain(..) {
                     let _ = tell.send(allow);
                 }
             }
@@ -340,6 +436,7 @@ impl App {
                 "folder": self.folder.to_string_lossy(),
                 "agents": agents,
                 "agent": s.agent,
+                "consoles": self.console_names(),
                 "state": if s.running { "running" } else if s.started { "ended" } else { "new" },
                 "exit": s.exit,
                 "trouble": s.trouble,
@@ -423,18 +520,21 @@ impl App {
 
     /// Ends the agent and waits for it.
     pub async fn close(&self) {
-        let group = {
+        let ends: Vec<_> = {
             let s = self.state();
-            s.term.as_ref().map(Term::group)
+            let consoles = s.consoles.values().filter_map(|c| c.term.as_ref());
+            let all = s.term.iter().chain(consoles);
+            all.map(|t| tokio::spawn(end(t.group(), Duration::from_secs(5))))
+                .collect()
         };
-        if let Some(group) = group {
-            end(group, Duration::from_secs(5)).await;
+        for end in ends {
+            let _ = end.await;
         }
     }
 
     // The command `ade`
 
-    pub async fn answer(&self, request: Request, body: Vec<u8>) -> Answer {
+    pub async fn answer(self: &Arc<Self>, request: Request, body: Vec<u8>) -> Answer {
         match request.what {
             What::Show {
                 title,
@@ -442,6 +542,10 @@ impl App {
                 problems,
             } => self.show(title, parts, problems, body).await,
             What::Look { all } => self.look(all).await,
+            What::Run { lang, how } => {
+                let code = (how == "code").then(|| String::from_utf8_lossy(&body).into_owned());
+                self.run(&lang, code, &how).await
+            }
             What::Give { name } => {
                 let mut s = self.state();
                 let name = one_line(&name);
@@ -472,30 +576,32 @@ impl App {
 
     /// Earlier sessions are seen only after the person has allowed it.
     async fn may_see(&self, all: bool) -> Result<(), Answer> {
-        if !all {
-            return Ok(());
+        if all {
+            self.may(Ask::History).await?;
+            self.state().history.refresh();
         }
+        Ok(())
+    }
+
+    /// The person is asked once in each session.
+    async fn may(&self, what: Ask) -> Result<(), Answer> {
         let wait = {
             let mut s = self.state();
             let (tell, wait) = oneshot::channel();
-            if let Some(answer) = s.allowed {
+            let consent = &mut s.consent[what as usize];
+            if let Some(answer) = consent.answer {
                 let _ = tell.send(answer);
             } else {
-                s.asking.retain(|a| !a.is_closed());
-                s.asking.push(tell);
-                s.tell(json!({"t": "ask"}), &[]);
+                consent.waiting.retain(|a| !a.is_closed());
+                consent.waiting.push(tell);
+                s.tell(json!({"t": "ask", "what": what}), &[]);
             }
             wait
         };
         let no = |why| Err(Answer::new(1, why));
         match tokio::time::timeout(Duration::from_secs(30), wait).await {
-            Ok(Ok(true)) => {
-                self.state().history.refresh();
-                Ok(())
-            }
-            Ok(Ok(false)) => {
-                no("the user does not allow you to see earlier sessions. Do not ask again.")
-            }
+            Ok(Ok(true)) => Ok(()),
+            Ok(Ok(false)) => no("the user does not allow this. Do not ask again."),
             _ => no("the user has not allowed this yet. The page asks them. Try again later."),
         }
     }
@@ -641,6 +747,9 @@ impl App {
             "On top: {}, from {} of {} px.",
             item.title, view.y, view.height
         ));
+        if let Some(path) = self.picture(&s, item.id) {
+            lines.push(format!("The picture: {}", path.display()));
+        }
         // The scripts of an HTML item could forge a selection.
         let forgeable = item.parts.iter().any(|p| p.kind == Kind::Html);
         let selected = |who: &str| {
@@ -659,6 +768,9 @@ impl App {
             content = format!("{}\n\n{content}", selected("Selected, as the page says"));
         } else {
             lines.push(selected("Selected by the user"));
+        }
+        if content.trim().is_empty() {
+            return Answer::new(0, lines.join("\n"));
         }
         lines.push(
             if all {
@@ -689,6 +801,11 @@ impl State {
             .map(|e| json!({"id": e.id, "name": e.title}))
             .collect();
         self.tell(json!({"t": "files", "files": files}), &[]);
+    }
+
+    fn panel(&self) -> Option<(u32, u32)> {
+        let screen = self.screen.as_ref()?;
+        Some((screen.panel_width, screen.panel_height))
     }
 
     fn tell_history(&self) {
@@ -839,7 +956,7 @@ mod tests {
         let nowhere = Path::new("/proc/no");
         App::new(
             "/".into(),
-            Agents::new(),
+            Config::default(),
             None,
             "/tmp/x/ade".into(),
             nowhere,
@@ -903,11 +1020,17 @@ mod tests {
                 let app = app.clone();
                 async move { app.answer(list(), vec![]).await.exit }
             });
-            while app.state().asking.is_empty() {
+            while app.state().consent[0].waiting.is_empty() {
                 tokio::task::yield_now().await;
             }
             assert!(!asked.is_finished());
-            app.hear(page, FromPage::Answer { allow });
+            app.hear(
+                page,
+                FromPage::Answer {
+                    what: Ask::History,
+                    allow,
+                },
+            );
             assert_eq!(asked.await.unwrap(), u8::from(!allow));
             // The answer stays.
             assert_eq!(app.answer(list(), vec![]).await.exit, u8::from(!allow));
@@ -926,7 +1049,14 @@ mod tests {
             last = m;
         }
         assert!(String::from_utf8_lossy(&last).contains("taken"));
-        app.hear(old, FromPage::Resize { rows: 9, cols: 9 });
+        app.hear(
+            old,
+            FromPage::Resize {
+                term: None,
+                rows: 9,
+                cols: 9,
+            },
+        );
         assert!(app.state().size.is_none());
         app.detach(old);
         assert!(app.state().page.is_some());

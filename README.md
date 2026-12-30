@@ -1,12 +1,8 @@
 # OpenSeat ADE
 
-A place to work with a coding agent in the browser. On one side is the agent, in its own terminal. On the other is a panel where it shows you things: differences, diagrams, documents, plots. Later there will be R and Python consoles that you and the agent share.
+A place to work with a coding agent in the browser. On one side is the agent, in its own terminal. On the other is a panel where it shows you things: differences, diagrams, documents, plots. Below it are R, Python, Julia and Elixir consoles that you and the agent share.
 
-**Status: early.** The terminal and the panel work. The consoles come next:
-
-1. the agent's terminal and the panel: **done**
-2. a shared R console
-3. a shared Python console
+**Status: early.** The terminal, the panel and the consoles work.
 
 Linux only for now. It works with command-line agents that you have installed; none is included. Tried in a conversation with Claude Code. Codex, Gemini and OpenCode are set up too, but no conversation with them has been tried yet.
 
@@ -35,6 +31,28 @@ The agent sees only what it showed in the current session. For older things it h
 
 The history is on your disk, in `~/.local/state/openseat-ade/history`: at most 500 entries or 500 MB for each folder, then the oldest go. ✕ deletes an entry.
 
+### Consoles
+
+The agent runs code in a console that you see, and you can type in it too. You share the variables: load the data yourself and let the agent plot it, or the other way round. Open one with its button, or let the agent start it. The page asks you once in a session whether the agent may run code.
+
+| | Needs | In the panel |
+| --- | --- | --- |
+| R | `R` | plots, `View(x)`, help, HTML widgets |
+| Python | `python3`; `.venv` in the folder comes first; uses IPython if it is there | matplotlib figures, pandas and polars tables, objects with an HTML or PNG form, `view(x)` |
+| Julia | `julia` | whatever can show itself as PNG, SVG or HTML |
+| Elixir | `iex` | `view(x)`: lists of maps as tables, the rest as text |
+
+You install the languages; only those that are found are offered. An interruption in Elixir loses its variables, because IEx starts anew.
+
+Another command for a language goes into the configuration file (`r`, `py`, `jl` or `ex`):
+
+```toml
+[console.py]
+command = ["/opt/python/bin/python3"]
+```
+
+A language is one entry in `src/lang.rs` and one start file in `consoles/`. The comment in `src/lang.rs` says what the start file has to do.
+
 ### The agent's side
 
 The agent has a command `ade`:
@@ -44,6 +62,7 @@ The agent has a command `ade`:
 | `ade show FILE` | shows Markdown, HTML, PDF, pictures, CSV, Mermaid diagrams, differences or text |
 | `ade show --diff [ARG]` | shows `git diff ARG` |
 | `ade look` | tells what you see now and what you selected |
+| `ade run LANG CODE` | runs code in the shared console; without `CODE`, tells what happened there |
 | `ade give FILE` | gives you a file to download |
 | `ade list`, `ade open NAME`, `ade read NAME` | finds, shows again or reads what it showed before |
 
@@ -65,16 +84,17 @@ resume = ["--continue"]                 # how it continues the last conversation
 - The program listens on this machine only. The address contains a key; whoever has it controls the agent.
 - What the agent shows runs in a locked frame: it cannot reach the page or your files, and cannot load or send anything by HTTP or WebSocket. One gap is known: WebRTC, which browsers do not let a page forbid.
 - The question about earlier sessions keeps an honest agent out. An agent that may read your home folder could read the files of the history itself.
+- Code in a console runs as you, outside any sandbox that the agent has of its own. That is why the page asks first.
 - The agent itself is not locked in. It can do what you can do, within its own permissions.
 
 ## Test
 
 ```
 cargo test
-cargo build && node --test tests/browser/page.test.js
+cargo build && node --test tests/browser/*.test.js
 ```
 
-The second needs Node.js, Python 3 and [Playwright](https://playwright.dev) with Chromium. The needed Rust version is in `rust-toolchain.toml`.
+The second skips languages that are not installed. It needs Node.js, Python 3 and [Playwright](https://playwright.dev) with Chromium. The needed Rust version is in `rust-toolchain.toml`.
 
 ## Licence
 

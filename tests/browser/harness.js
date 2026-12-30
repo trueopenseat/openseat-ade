@@ -26,11 +26,12 @@ command = ["no-such-agent"]
 let browser
 const sessions = []
 
-async function start({ agent = 'paste', width = 1280, height = 800, touch = false, args, home } = {}) {
+async function start({ agent = 'paste', width = 1280, height = 800, touch = false, args, home, console = {} } = {}) {
   home ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ade-test-home-'))
   const work = path.join(home, 'work')
   fs.mkdirSync(work, { recursive: true })
-  fs.writeFileSync(path.join(home, 'config.toml'), config)
+  fs.writeFileSync(path.join(home, 'config.toml'), config +
+    Object.entries(console).map(([name, command]) => `[console.${name}]\ncommand = ["${command}"]\n`).join(''))
   const child = spawn(program, args ?? [work, '--agent', agent, '--config', path.join(home, 'config.toml')], {
     env: { ...process.env, HOME: home, XDG_STATE_HOME: '', XDG_CONFIG_HOME: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -64,6 +65,10 @@ async function start({ agent = 'paste', width = 1280, height = 800, touch = fals
       text += (line.isWrapped || !y ? '' : '\n') + line.translateToString(!b.getLine(y + 1)?.isWrapped)
     }
     return text
+  }).catch(e => {
+    // The page is being loaded anew; the caller looks again.
+    if (/context was destroyed/.test(e)) return ''
+    throw e
   })
   s.sees = async (what, page = s.page) => {
     for (let i = 0; i < 100; i++) {
@@ -97,7 +102,10 @@ async function end(s) {
   if (s.child.exitCode !== null) return
   const gone = new Promise(done => s.child.on('exit', done))
   s.child.kill('SIGINT')
+  // A console at work asks for a second one.
+  const again = setTimeout(() => s.child.kill('SIGINT'), 1000)
   await gone
+  clearTimeout(again)
 }
 
 async function stop() {

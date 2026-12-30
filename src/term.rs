@@ -18,6 +18,8 @@ pub enum Event {
 enum Order {
     Input(Vec<u8>),
     Resize(u16, u16),
+    /// Lets the program read what it got, before more comes.
+    Pause,
 }
 
 pub struct Term {
@@ -61,6 +63,7 @@ impl Term {
                             break;
                         }
                     }
+                    Order::Pause => tokio::time::sleep(Duration::from_millis(200)).await,
                     Order::Resize(rows, cols) => {
                         let _ = to.resize(pty_process::Size::new(rows, cols));
                     }
@@ -108,6 +111,10 @@ impl Term {
 
     pub fn input(&self, data: impl Into<Vec<u8>>) {
         let _ = self.orders.send(Order::Input(data.into()));
+    }
+
+    pub fn pause(&self) {
+        let _ = self.orders.send(Order::Pause);
     }
 
     pub fn resize(&self, rows: u16, cols: u16) {

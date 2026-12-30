@@ -69,6 +69,12 @@ pub enum What {
     Give {
         name: String,
     },
+    /// The code stands in the body.
+    Run {
+        lang: String,
+        /// `code`, `news`, `all` or `stop`.
+        how: String,
+    },
     /// These three see earlier sessions only with `all`, and only if the
     /// person allows it.
     List {

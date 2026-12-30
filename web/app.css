@@ -42,6 +42,17 @@ section { min-width: 0; min-height: 0; display: flex; flex-direction: column }
 .entry .name small { margin-left: auto; flex: none; color: var(--soft) }
 .entry.now .name span { font-weight: 700 }
 #files { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); max-height: 25% ; overflow: auto }
+#opens { display: flex; gap: 6px }
+#edge { height: 7px; flex: none; cursor: row-resize; border-block: 1px solid var(--line); background: #f0f3f7; touch-action: none }
+#dock { height: var(--dock, 40%); flex: none; display: flex; flex-direction: column; min-height: 90px; max-height: 85% }
+#bar { display: flex; gap: 8px; align-items: center; padding: 5px 10px }
+#bar button { padding: 3px 10px }
+#names { display: flex; gap: 4px }
+#names button[aria-current=true] { font-weight: 700; border-color: var(--act) }
+#mode { color: var(--soft); margin-right: auto }
+#screens { flex: 1; min-height: 0; background: #14181f; padding: 6px 0 0 8px; overflow: hidden; position: relative }
+#screens > div { position: absolute; inset: 6px 0 0 8px; visibility: hidden }
+#screens > .open { visibility: visible }
 #tabs { display: none }
 #cover { position: fixed; inset: 0; background: #1d273380; display: grid; place-items: center; padding: 16px }
 #card { background: #fff; border-radius: 10px; padding: 22px; max-width: 440px; width: 100% }
@@ -57,7 +68,13 @@ section { min-width: 0; min-height: 0; display: flex; flex-direction: column }
   #divider { display: none }
   /* Hidden, but with a size, so that diagrams are drawn right. */
   section { position: absolute; inset: 0; visibility: hidden }
-  #main[data-tab=chat] #chat, #main[data-tab=panel] #panel { visibility: visible }
+  #main[data-tab=chat] #chat, #main[data-tab=panel] #panel, #main[data-tab=console] #panel { visibility: visible }
+  #edge { display: none }
+  /* The panel keeps its size, so that plots and diagrams are drawn right. */
+  #dock { position: absolute; inset: 0; height: auto; max-height: none; background: #fff; visibility: hidden }
+  #main[data-tab=console] #dock { visibility: visible; z-index: 1 }
+  #main:not([data-tab=console]) #screens > .open { visibility: hidden }
+  #hide, #opens { display: none !important }
   #keys { display: flex }
   #text, #find { font-size: 16px }
   #tabs { display: flex; border-top: 1px solid var(--line) }

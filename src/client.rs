@@ -14,6 +14,11 @@ ade: talk to the user through the panel beside this chat.
   ade show FILE          show a file: .md .html .pdf .svg .png .jpg .csv .mmd (Mermaid) .diff, or text
   ade show --diff [ARG]  show \"git diff ARG\"
   ade look [--all]       what the user sees now: screen, visible text, what they selected
+  ade run LANG CODE      run code in the console that the user sees and types in too.
+                         \"-\" instead of CODE reads it from standard input. LANG: {langs}
+  ade run LANG           what happened there since you last looked, also what the user typed
+  ade run LANG --all     the whole output of your last code, if it was cut
+  ade run LANG --stop    interrupt it
   ade give FILE          give the user a file to download
   ade list [WORDS]       what you showed and gave in this session, by name
   ade open NAME          show one of these again
@@ -21,6 +26,8 @@ ade: talk to the user through the panel beside this chat.
 
 A .md file can mix parts: ```mermaid and ```diff blocks are drawn, ![](file.pdf) embeds a file.
 .html may use its own scripts but cannot load anything. Put everything into the file.
+Consoles start in the project folder. Variables stay. Plots, pages and widgets appear in the panel by
+themselves, tables with View(x) in R and view(x) in Python and Elixir.
 Each new item replaces the last; the user can go back and find old ones by name.
 list, open and read take --all for earlier sessions in this folder. The user is asked first.
 Use the panel for what is faster to see than to read, and fit it to the user's screen.
@@ -31,7 +38,10 @@ type Failure = (u8, String);
 
 pub fn run(dir: &Path, args: &[String]) -> u8 {
     let (exit, text) = match request(args) {
-        Ok(None) => (0, HELP.to_string()),
+        Ok(None) => {
+            let langs: Vec<_> = crate::lang::LANGS.iter().map(|l| l.name).collect();
+            (0, HELP.replace("{langs}", &langs.join(", ")))
+        }
         Ok(Some((what, body))) => match send(dir, what, &body) {
             Ok(answer) => (answer.exit, answer.text),
             Err(failure) => failure,
@@ -43,7 +53,13 @@ pub fn run(dir: &Path, args: &[String]) -> u8 {
     let _ = if exit == 0 {
         writeln!(std::io::stdout(), "{text}")
     } else {
-        writeln!(std::io::stderr(), "ade: {text}")
+        // What a console has printed stands for itself.
+        let who = if text.starts_with("--- ") {
+            ""
+        } else {
+            "ade: "
+        };
+        writeln!(std::io::stderr(), "{who}{text}")
     };
     exit
 }
@@ -60,6 +76,8 @@ fn request(args: &[String]) -> Result<Option<(What, Vec<u8>)>, Failure> {
             let name = file_name(file);
             Ok(Some((What::Give { name }, read(file)?)))
         }
+        ["run", lang, ref rest @ ..] => run_code(lang, rest).map(Some),
+        ["run"] => Err(wrong("use \"ade run LANG CODE\".")),
         ["show", ..] => Err(wrong("use \"ade show FILE\" or \"ade show --diff\".")),
         ["look", ..] => Err(wrong("use \"ade look\" or \"ade look --all\".")),
         ["give", ..] => Err(wrong("use \"ade give FILE\", with one file.")),
@@ -84,6 +102,29 @@ fn past(command: &str, args: &[&str]) -> Result<Option<(What, Vec<u8>)>, Failure
         _ => What::Read { name, all },
     };
     Ok(Some((what, vec![])))
+}
+
+fn run_code(lang: &str, args: &[&str]) -> Result<(What, Vec<u8>), Failure> {
+    if crate::lang::find(lang).is_none() {
+        let known: Vec<_> = crate::lang::LANGS.iter().map(|l| l.name).collect();
+        let text = format!("there is no console {lang:?}, only {}.", known.join(", "));
+        return Err(wrong(&text));
+    }
+    let (how, code) = match args {
+        [] => ("news", String::new()),
+        ["--all"] => ("all", String::new()),
+        ["--stop"] => ("stop", String::new()),
+        ["-"] => {
+            let code = std::io::read_to_string(std::io::stdin());
+            (
+                "code",
+                code.map_err(|e| (1, format!("cannot read the code: {e}.")))?,
+            )
+        }
+        words => ("code", words.join(" ")),
+    };
+    let (lang, how) = (lang.into(), how.into());
+    Ok((What::Run { lang, how }, code.into_bytes()))
 }
 
 fn wrong(text: &str) -> Failure {
