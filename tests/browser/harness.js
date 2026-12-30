@@ -191,4 +191,4 @@ async function stop() {
   assert.deepEqual(sessions.flatMap(s => s.outside).filter(u => !u.startsWith('error in the page')), [])
 }
 
-module.exports = { start, end, stop }
+module.exports = { firefox: kind === 'firefox', start, end, stop }

@@ -10,12 +10,11 @@ const http = require('node:http')
 const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
-const { start, end, stop } = require('./harness.js')
+const { firefox, start, end, stop } = require('./harness.js')
 
 after(stop)
 
 const works = (command, ...args) => spawnSync(command, args, { stdio: 'ignore' }).status === 0
-const firefox = process.env.ADE_BROWSER === 'firefox'
 const wait = ms => new Promise(done => setTimeout(done, ms))
 
 /** Waits until `look()` gives something. */
@@ -80,7 +79,8 @@ async function spy() {
       r.setHeader('content-type', 'text/html')
       return r.end(s.page)
     }
-    hits.push(name)
+    // A browser asks for this one by itself.
+    if (name !== 'favicon.ico') hits.push(name)
     r.setHeader('content-type', { sheet: 'text/css', module: 'text/javascript', worker: 'text/javascript' }[name] ?? 'text/plain')
     r.end()
   })
@@ -246,10 +246,10 @@ test('rules', { concurrency: 3 }, async t => {
     ...both('no code runs before the yes', !works('python3', '-V') && 'no Python', async studio => {
       const s = await start({ studio })
       await s.sees('INTRO True')
+      const folder = await folderOf(s)
       const run = s.ade('run', 'py', 'open("made", "w").close()')
       await s.page.locator('#wish', { hasText: 'run code in consoles' }).waitFor()
       const made = path.join(s.work, 'made')
-      const folder = await folderOf(s)
       assert.equal(fs.existsSync(made), false)
       assert.equal(children(s).length, 1, children(s).join('\n'))
       assert.equal(fs.readdirSync(folder).some(f => f.startsWith('py-')), false)

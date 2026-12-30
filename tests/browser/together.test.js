@@ -178,8 +178,10 @@ test('together', { concurrency: 3 }, async t => {
       // It ends while nobody watches.
       await s.page.close()
       fs.rmSync(`${s.work}/wait`)
-      const { code, out } = await run
+      let { code, out } = await run
       assert.equal(code, 0)
+      // On a slow computer the first answer comes before the end.
+      while (!/^done$/m.test(out)) out += (await s.ade('run', 'py')).out
       assert.match(out, /^begun\n[^]*^done$/m)
       s.page = await s.open()
       await s.shows('py', 'done')

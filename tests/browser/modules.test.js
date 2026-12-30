@@ -65,6 +65,7 @@ test('modules in the page', { concurrency: 2 }, async t => {
 
       // Its commands stand before the last ones, which are always the same.
       await s.page.keyboard.press('F1')
+      await s.page.locator('.entry', { hasText: 'a.md' }).waitFor()
       const names = await s.page.locator('.entry .name span').allInnerTexts()
       assert.deepEqual(names.slice(0, 3), ['Write a message', 'Go to the terminal', 'Go to the panel'])
       assert.deepEqual(names.slice(names.indexOf('Do as the stand-in')),

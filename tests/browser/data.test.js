@@ -4,7 +4,7 @@ const { test, after } = require('node:test')
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const http = require('node:http')
-const { start, stop } = require('./harness.js')
+const { firefox, start, stop } = require('./harness.js')
 
 after(stop)
 
@@ -167,7 +167,7 @@ test('data', { concurrency: 3 }, async t => {
         const nosy = 'onmessage = e => parent.postMessage("LEAK", "*"); parent.parent.postMessage({ t: "data", name: "secret.bin", n: 0 }, "*")'
         addEventListener('message', e => { if (e.data === 'LEAK') say('LEAK to a stranger') })
         frame({ srcdoc: '<script>' + nosy + '<\\/script>' })
-        onclick = () => { location = to('away') }
+        onclick = () => { location = to('away'); say('tried to leave') }
         say('all tried')`))
       const inner = s.item().frameLocator('iframe[title=Page]')
       const shown = s.agent('ade show p.html secret.bin')
@@ -175,9 +175,10 @@ test('data', { concurrency: 3 }, async t => {
       const text = await inner.locator('body').innerText()
       for (const name of ['fetch', 'import', 'module', 'worker', 'source']) assert.ok(text.includes(`${name} refused`), text)
       assert.ok(!text.includes('LEAK'), text)
-      // The page leaves for an error of the browser.
       await inner.getByText('all tried').click()
-      await inner.getByText('all tried').waitFor({ state: 'detached' })
+      // Firefox stays where it is; others leave for an error of the browser.
+      if (firefox) await inner.getByText('tried to leave').waitFor()
+      else await inner.getByText('all tried').waitFor({ state: 'detached' })
       await shown
       s.file('a.md', '# After')
       await s.agent('ade show a.md')
