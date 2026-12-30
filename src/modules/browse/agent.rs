@@ -7,7 +7,7 @@ use crate::text::{one_line, short};
 /// How long a page may take to be ready.
 const LOADS: Duration = Duration::from_secs(20);
 /// How long the parts of a page are asked for. Then what is there must do.
-const READS: Duration = Duration::from_secs(5);
+const READS: Duration = Duration::from_secs(15);
 const STARTS: Duration = Duration::from_secs(15);
 /// The agent keeps still for so long after the person did something.
 const IN_USE: Duration = Duration::from_secs(2);
@@ -225,11 +225,10 @@ impl Browse {
         until: Instant,
     ) -> Reply {
         let reply = self.order(session, method, params);
-        self.wait(reply, until).await
+        self.wait(reply, until.min(Instant::now() + REACTS)).await
     }
 
     async fn wait(&self, reply: oneshot::Receiver<Reply>, until: Instant) -> Reply {
-        let until = until.min(Instant::now() + REACTS);
         match tokio::time::timeout_at(until, reply).await {
             Ok(reply) => reply.unwrap_or_else(|_| Err(self.gone())),
             Err(_) => Err(Failed::Stopped(
@@ -344,13 +343,15 @@ impl Browse {
 
     /// The page itself, without what stands in it.
     async fn root(&self, session: &str, until: Instant) -> Result<Value, Answer> {
-        let root = self.call(session, "Accessibility.getRootAXNode", json!({}), until);
-        Ok(or_changed(root.await)?["node"].take())
+        // The first time, a long page needs longer than others.
+        let root = self.order(session, "Accessibility.getRootAXNode", json!({}));
+        Ok(or_changed(self.wait(root, until).await)?["node"].take())
     }
 
     /// The beginning of a page, however long the page is.
     async fn beginning(&self, session: &str, until: Instant) -> Result<(String, Text), Answer> {
-        let enough = until.min(Instant::now() + READS);
+        // Some time is left for the last look at it.
+        let enough = (until - Duration::from_secs(2)).min(Instant::now() + READS);
         let mut root = self.root(session, until).await?;
         loop {
             let id = root["nodeId"].clone();
