@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 getrandom = "0.4"
 inotify = "0.11"
