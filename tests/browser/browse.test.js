@@ -93,7 +93,8 @@ async function session(options) {
   let runs = 0
   s.agent = async command => {
     const file = path.join(s.home, `run${++runs}`)
-    await s.say(`!(${command}) > ${file} 2>&1; echo $? > ${file}.tmp; mv ${file}.tmp ${file}.code`)
+    // The page looks for the first letters in the terminal, so no two are alike.
+    await s.say(`!: ${runs}; (${command}) > ${file} 2>&1; echo $? > ${file}.tmp; mv ${file}.tmp ${file}.code`)
     await until(() => fs.existsSync(`${file}.code`), command, 50000)
     return { out: fs.readFileSync(file, 'utf8'), code: +fs.readFileSync(`${file}.code`, 'utf8') }
   }
