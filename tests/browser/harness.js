@@ -54,7 +54,7 @@ async function front(home, socket) {
 }
 
 /** `config` is text for the end of the configuration file, `env` goes to the program. */
-async function start({ studio, agent = 'paste', width = 1280, height = 800, touch = false, args, home, console = {}, config: more = '', env = {} } = {}) {
+async function start({ studio, agent = 'paste', width = 1280, height = 800, touch = false, ratio = 1, args, home, console = {}, config: more = '', env = {} } = {}) {
   home ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ade-test-home-'))
   const work = path.join(home, 'work')
   fs.mkdirSync(work, { recursive: true })
@@ -77,7 +77,7 @@ async function start({ studio, agent = 'paste', width = 1280, height = 800, touc
     s.url = s.front.url
   }
   browser ??= chromium.launch()
-  s.context = await (await browser).newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, acceptDownloads: true, ignoreHTTPSErrors: !!studio })
+  s.context = await (await browser).newContext({ viewport: { width, height }, deviceScaleFactor: ratio, hasTouch: touch, isMobile: touch, acceptDownloads: true, ignoreHTTPSErrors: !!studio })
   s.outside = []
   s.context.on('request', r => { if (!/^(http|ws)s?:\/\/127\.0\.0\.1:|^(blob|data|about):/.test(r.url())) s.outside.push(r.url()) })
   s.open = async () => {

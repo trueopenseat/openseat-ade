@@ -466,7 +466,7 @@ test('the browser', { concurrency: 2 }, async t => {
     }),
 
     it('on a phone: tap, type and scroll', async () => {
-      const s = await session({ config, width: 412, height: 839, touch: true })
+      const s = await session({ config, width: 412, height: 839, touch: true, ratio: 2 })
       const opened = s.agent(`ade browse ${site.url}/touch`)
       await allow(s)
       await opened
@@ -475,6 +475,8 @@ test('the browser', { concurrency: 2 }, async t => {
       assert.equal(pictured, 0, 'nothing is sent behind the chat')
       await s.page.locator('[data-tab=panel]').first().click()
       await drawn(s)
+      // As sharp as its screen
+      await until(() => s.page.evaluate(() => document.getElementById('web').width === 824), 'a sharp picture')
       await s.page.touchscreen.tap(...await at(s, 100, 60))
       await s.page.fill('#web-text', 'hello')
       await s.page.getByRole('button', { name: 'Type', exact: true }).click()

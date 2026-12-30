@@ -392,7 +392,7 @@ impl Browser {
             }
             "Browser.downloadWillBegin" => {
                 let name = crate::text::one_line(&text(&params["suggestedFilename"]));
-                let name = crate::text::short(&name, 100);
+                let name = crate::text::short(&name, 100).replace('"', "'");
                 return News::Note(format!("Downloads are refused, also of \"{name}\"."));
             }
             "Page.screencastFrame" => {

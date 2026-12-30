@@ -1,8 +1,8 @@
 # OpenSeat ADE
 
-A place to work with a coding agent in the browser. On one side is the agent, in its own terminal. On the other is a panel where it shows you things: differences, diagrams, documents, plots. Below it are R, Python, Julia and Elixir consoles that you and the agent share.
+A place to work with a coding agent in the browser. On one side is the agent, in its own terminal. On the other is a panel where it shows you things: differences, diagrams, documents, plots. It can also show a web browser, and below it are R, Python, Julia and Elixir consoles. You and the agent share these.
 
-**Status: early.** The terminal, the panel and the consoles work.
+**Status: early.** The terminal, the panel, the consoles and the browser work.
 
 Linux only for now. It works with command-line agents that you have installed; none is included. Tried in a conversation with Claude Code. Codex, Gemini and OpenCode are set up too, but no conversation with them has been tried yet.
 
@@ -90,6 +90,19 @@ command = ["/opt/python/bin/python3"]
 
 A language is one entry in `src/modules/consoles/lang.rs` and one start file in `consoles/`. The comment in `lang.rs` says what the start file has to do.
 
+### Browser
+
+The agent can open a web page in the panel, for example the one you are building. You see it, and can click and type in it too. The page asks you once in a session whether the agent may use a browser.
+
+It needs Chromium or Google Chrome, which you install. It runs without a window, with a new profile that is deleted at the end: none of your sign-ins are in it, and none are kept. It opens only `http` and `https`, and refuses downloads. The agent can read what you type there.
+
+Another command for it goes into the configuration file:
+
+```toml
+[browser]
+command = ["/opt/chromium/chrome"]
+```
+
 ### The agent's side
 
 The agent has a command `ade`:
@@ -102,6 +115,9 @@ The agent has a command `ade`:
 | `ade look` | tells what you see now and what you selected |
 | `ade run LANG CODE` | runs code in the shared console; without `CODE`, tells what happened there |
 | `ade give FILE` | gives you a file to download |
+| `ade browse URL` | opens a web page and prints its text and controls |
+| `ade browse click WHAT`, `type WHAT TEXT`, `key NAME` | uses the page |
+| `ade browse read`, `back`, `yes`, `no`, `close` | reads it again, goes back, answers a question of the page, ends the browser |
 | `ade list`, `ade open NAME`, `ade read NAME` | finds, shows again or reads what it showed before |
 
 The agent must be allowed to run `ade` and to write to `/tmp`.
@@ -151,6 +167,7 @@ This was tried only with a stand-in, not yet with a real agent.
 - The question about earlier sessions keeps an honest agent out. An agent that may read your home folder could read the files of the history itself.
 - Code in a console runs as you, outside any sandbox that the agent has of its own. That is why the page asks first.
 - In a chat, the agent asks before it does something only if its own settings say so. The question shows everything that the agent sends about it and marks the agent's own words, because they can be wrong. Some agents run commands from the settings in a folder without asking, so the page asks once whether you trust the folder.
+- The browser is outside the sandbox of the agent too, and reaches the internet and the servers on this computer. It is controlled through a pipe and opens no port. What a page says is marked as content for the agent, but a page can still try to talk it into something.
 - The agent itself is not locked in. It can do what you can do, within its own permissions.
 
 ## Test
