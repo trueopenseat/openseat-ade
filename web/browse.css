@@ -11,6 +11,6 @@
 #web-list button { text-align: left; padding: 10px 14px; flex: none }
 #web-list [aria-current=true] { font-weight: 700; border-color: var(--act) }
 #web-typing { display: none; border-top: 1px solid var(--line) }
-#web-hint { margin: 0; padding: 4px 10px; font-size: 13px; color: var(--soft); border-top: 1px solid var(--line) }
+#web-hint { padding: 4px 10px; font-size: 13px; color: var(--soft); border-top: 1px solid var(--line) }
 @media (pointer: coarse) { #web-typing { display: flex } }
 @media (max-width: 760px) { #address, #web-text { font-size: 16px } }

@@ -30,7 +30,7 @@ erase.setAttribute('aria-label', 'Delete a letter')
 const typing = make('form', { id: 'web-typing' }, text, erase, enter)
 
 addView('browse', 'Browser', make('div', { id: 'browse' }, bar, question, room, list, typing,
-  make('p', { id: 'web-hint', textContent: 'The agent can read what you type here.' })))
+  make('small', { id: 'web-hint', textContent: 'The agent can read what you type here.' })))
 
 const again = button('Browser', () => say('show'))
 again.id = 'browser'
