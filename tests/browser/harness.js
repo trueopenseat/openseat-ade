@@ -53,15 +53,16 @@ async function front(home, socket) {
   }
 }
 
-async function start({ studio, agent = 'paste', width = 1280, height = 800, touch = false, args, home, console = {} } = {}) {
+/** `config` is text for the end of the configuration file. */
+async function start({ studio, agent = 'paste', width = 1280, height = 800, touch = false, args, home, console = {}, config: more = '' } = {}) {
   home ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ade-test-home-'))
   const work = path.join(home, 'work')
   fs.mkdirSync(work, { recursive: true })
-  fs.writeFileSync(path.join(home, 'config.toml'), config +
+  fs.writeFileSync(path.join(home, 'config.toml'), config + more +
     Object.entries(console).map(([name, command]) => `[console.${name}]\ncommand = ["${command}"]\n`).join(''))
   const socket = path.join(home, 'ade.sock')
-  const more = studio ? ['--socket', socket] : []
-  const child = spawn(program, args ?? [work, '--agent', agent, '--config', path.join(home, 'config.toml'), ...more], {
+  const onSocket = studio ? ['--socket', socket] : []
+  const child = spawn(program, args ?? [work, '--agent', agent, '--config', path.join(home, 'config.toml'), ...onSocket], {
     env: { ...process.env, HOME: home, XDG_STATE_HOME: '', XDG_CONFIG_HOME: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
@@ -87,9 +88,10 @@ async function start({ studio, agent = 'paste', width = 1280, height = 800, touc
   }
   s.page = await s.open()
   s.file = (name, data) => fs.writeFileSync(path.join(work, name), data)
-  s.screen = (page = s.page) => page.evaluate(() => {
-    // Until the script has run, this name is the element.
-    if (!terminal.buffer) return ''
+  s.screen = (page = s.page) => page.evaluate(async () => {
+    // Not before the page has loaded its scripts itself.
+    if (document.readyState !== 'complete') return ''
+    const { terminal } = await import('/agent.js')
     const b = terminal.buffer.active
     // Lines that were wrapped belong together.
     let text = ''

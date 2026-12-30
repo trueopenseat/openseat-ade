@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use crate::core::PAGE_QUEUE;
+use crate::module::Module;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -12,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc};
 
@@ -58,9 +59,10 @@ pub fn router(door: Arc<Door>) -> Router {
     };
     let script = "text/javascript; charset=utf-8";
     let style = "text/css; charset=utf-8";
+    let page = Bytes::from(page(door.app.modules()));
+    let frame = Bytes::from(frame(door.app.modules()));
     let mut router = Router::new()
-        .route("/", get(page))
-        .route("/app.js", file(script, include_str!("../web/app.js")))
+        .route("/", get(async move || html(PAGE_POLICY, page.clone())))
         .route("/app.css", file(style, include_str!("../web/app.css")))
         .route(
             "/xterm.js",
@@ -70,8 +72,23 @@ pub fn router(door: Arc<Door>) -> Router {
             "/xterm.css",
             file(style, include_str!("../web/vendor/xterm.css")),
         )
-        .route("/frame", get(frame))
+        .route(
+            "/frame",
+            get(async move || html(FRAME_POLICY, frame.clone())),
+        )
         .route("/ws", get(connect));
+    for (name, text) in SCRIPTS {
+        router = router.route(&format!("/{name}.js"), file(script, text));
+    }
+    for module in door.app.modules() {
+        let name = module.name;
+        if !module.script.is_empty() {
+            router = router.route(&format!("/{name}.js"), file(script, module.script));
+        }
+        if !module.style.is_empty() {
+            router = router.route(&format!("/{name}.css"), file(style, module.style));
+        }
+    }
     if let Entry::Socket = door.entry {
         router = router.route("/busy", get(busy));
     }
@@ -112,8 +129,31 @@ fn html(policy: &'static str, body: impl IntoResponse) -> Response {
     (headers, body).into_response()
 }
 
-async fn page() -> Response {
-    html(PAGE_POLICY, include_str!("../web/index.html"))
+/// The scripts of the core. What a module's script imports is in them.
+const SCRIPTS: [(&str, &str); 6] = [
+    ("page", include_str!("../web/page.js")),
+    ("terminal", include_str!("../web/terminal.js")),
+    ("agent", include_str!("../web/agent.js")),
+    ("panel", include_str!("../web/panel.js")),
+    ("finder", include_str!("../web/finder.js")),
+    ("start", include_str!("../web/start.js")),
+];
+
+/// The page, with the scripts and styles of all modules.
+fn page(modules: impl Iterator<Item = &'static Module>) -> String {
+    let (mut scripts, mut styles) = (String::new(), String::new());
+    for module in modules {
+        let name = module.name;
+        if !module.script.is_empty() {
+            scripts += &format!("<script type=\"module\" src=\"/{name}.js\"></script>\n");
+        }
+        if !module.style.is_empty() {
+            styles += &format!("<link rel=\"stylesheet\" href=\"/{name}.css\">\n");
+        }
+    }
+    include_str!("../web/index.html")
+        .replace("<!-- styles of the modules -->\n", &styles)
+        .replace("<!-- scripts of the modules -->\n", &scripts)
 }
 
 /// Tells the OpenSeat Studio whether to leave the session running. It reads
@@ -128,38 +168,37 @@ async fn busy(State(door): State<Arc<Door>>) -> impl IntoResponse {
 }
 
 /// One page that holds all drawing parts, because it may load nothing.
-async fn frame() -> Response {
-    static FRAME: OnceLock<Bytes> = OnceLock::new();
-    let whole = FRAME.get_or_init(|| {
-        let mut out = String::from("<!doctype html><meta charset=utf-8>");
-        out += "<meta name=viewport content='width=device-width,initial-scale=1'>";
-        for css in [
-            include_str!("../web/vendor/diff2html.min.css"),
-            include_str!("../web/frame.css"),
-        ] {
-            out += &format!("<style>{css}</style>");
-        }
-        out += "<main id=item></main>";
-        for js in [
-            include_str!("../web/vendor/marked.umd.js"),
-            include_str!("../web/vendor/mermaid.min.js"),
-            include_str!("../web/vendor/diff2html.min.js"),
-        ] {
-            out += &format!("<script>{js}</script>");
-        }
-        for (id, module) in [
-            ("pdf", include_str!("../web/vendor/pdf.min.mjs")),
-            (
-                "pdf-worker",
-                include_str!("../web/vendor/pdf.worker.min.mjs"),
-            ),
-        ] {
-            out += &format!("<script type=text/plain id={id}>{module}</script>");
-        }
-        out += &format!("<script>{}</script>", include_str!("../web/frame.js"));
-        out.into()
-    });
-    html(FRAME_POLICY, whole.clone())
+fn frame(modules: impl Iterator<Item = &'static Module>) -> String {
+    let mut out = String::from("<!doctype html><meta charset=utf-8>");
+    out += "<meta name=viewport content='width=device-width,initial-scale=1'>";
+    for css in [
+        include_str!("../web/vendor/diff2html.min.css"),
+        include_str!("../web/frame.css"),
+    ] {
+        out += &format!("<style>{css}</style>");
+    }
+    out += "<main id=item></main>";
+    for js in [
+        include_str!("../web/vendor/marked.umd.js"),
+        include_str!("../web/vendor/mermaid.min.js"),
+        include_str!("../web/vendor/diff2html.min.js"),
+    ] {
+        out += &format!("<script>{js}</script>");
+    }
+    for (id, module) in [
+        ("pdf", include_str!("../web/vendor/pdf.min.mjs")),
+        (
+            "pdf-worker",
+            include_str!("../web/vendor/pdf.worker.min.mjs"),
+        ),
+    ] {
+        out += &format!("<script type=text/plain id={id}>{module}</script>");
+    }
+    let own = modules.map(|m| m.frame).filter(|js| !js.is_empty());
+    for js in std::iter::once(include_str!("../web/frame.js")).chain(own) {
+        out += &format!("<script>{js}</script>");
+    }
+    out
 }
 
 async fn connect(
@@ -244,8 +283,11 @@ async fn talk(door: Arc<Door>, socket: WebSocket) {
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::MODULES;
+
     #[test]
     fn nothing_inlined_ends_its_script_early() {
+        let own = MODULES.iter().map(|m| m.frame);
         for js in [
             include_str!("../web/vendor/marked.umd.js"),
             include_str!("../web/vendor/mermaid.min.js"),
@@ -253,7 +295,10 @@ mod tests {
             include_str!("../web/vendor/pdf.min.mjs"),
             include_str!("../web/vendor/pdf.worker.min.mjs"),
             include_str!("../web/frame.js"),
-        ] {
+        ]
+        .into_iter()
+        .chain(own)
+        {
             assert!(!js.to_lowercase().contains("</script"));
         }
     }

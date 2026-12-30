@@ -321,7 +321,7 @@ test('all', parallel, async t => {
       await s.page.keyboard.press('Control+Shift+P')
       await s.page.keyboard.press('ArrowDown')
       // The list comes anew, as when the agent shows something just now.
-      await s.page.evaluate(() => listAll())
+      await s.page.evaluate(async () => (await import('/finder.js')).listAll())
       await s.page.keyboard.press('Enter')
       await s.page.keyboard.type('x')
       await s.sees('> x')

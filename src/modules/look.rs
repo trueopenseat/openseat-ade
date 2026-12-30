@@ -21,7 +21,6 @@ pub static MODULE: Module = Module {
     help: "  ade look [--all]       what the user sees now: screen, visible text, what they selected\n",
     ask,
     hears: &["state"],
-    script: include_str!("../../web/look.js"),
     start: |core| {
         Arc::new(Look {
             core,

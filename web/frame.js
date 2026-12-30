@@ -124,7 +124,8 @@ const drawers = {
     frame.sandbox = 'allow-scripts'
     // This file stands in a page itself, hence the backslash. After the doctype, so that the page keeps its mode.
     const start = text.match(/^\s*<!doctype[^>]*>/i)?.[0].length ?? 0
-    frame.srcdoc = `${text.slice(0, start)}<script>(${reporter})()<\/script>${text.slice(start)}`
+    const scripts = inPages.map(run => `<script>(${run})()<\/script>`).join('')
+    frame.srcdoc = text.slice(0, start) + scripts + text.slice(start)
     into.append(frame)
     return new Promise(done => { frame.onload = done; setTimeout(done, 5000) })
   },
@@ -196,7 +197,7 @@ function reporter() {
   let later = 0
   const changed = () => {
     clearTimeout(later)
-    later = setTimeout(() => (globalThis.stateChanged ?? (s => parent.postMessage({ inner: s }, '*')))(read()), 120)
+    later = setTimeout(() => (globalThis.stateChanged ?? (s => parent.postMessage({ t: 'state', ...s }, '*')))(read()), 120)
   }
   addEventListener('scroll', changed, true)
   addEventListener('resize', changed)
@@ -208,11 +209,13 @@ function reporter() {
     parent.postMessage({ t: 'find' }, '*')
   }, true)
   addEventListener('message', e => {
-    if (e.source === parent && e.data === 'report') parent.postMessage({ inner: read() }, '*')
+    if (e.source === parent && e.data === 'report') parent.postMessage({ t: 'state', ...read() }, '*')
   })
   return read
 }
 
+/** Functions that run in the page of an HTML item, before its own scripts. */
+const inPages = [reporter]
 const read = reporter()
 const htmlFrame = () => box.querySelector('iframe')
 
@@ -233,47 +236,55 @@ function tell(own, report = false) {
 globalThis.stateChanged = own => tell(own)
 
 let asked = false
-addEventListener('message', async e => {
-  const m = e.data
-  if (e.source !== parent) {
-    if (e.source !== htmlFrame()?.contentWindow) return
-    if (m?.t === 'find') return parent.postMessage({ t: 'find' }, '*')
-    if (!m?.inner) return
-    const s = m.inner
+
+/** Messages `t` from the page of an HTML item. It can send anything. */
+const fromInside = {
+  find() { parent.postMessage({ t: 'find' }, '*') },
+  state(s) {
     inner = {
       y: Math.max(0, s.y | 0), height: Math.max(0, s.height | 0),
       visible: String(s.visible), all: String(s.all), selection: String(s.selection), around: String(s.around),
     }
     tell(read(), asked)
     asked = false
-    return
-  }
-  if (m.t === 'report') {
+  },
+}
+
+/** Messages `t` from the page of the ADE. */
+const fromPage = {
+  report() {
     const frame = htmlFrame()
     if (!frame) return tell(read(), true)
     asked = true
     frame.contentWindow.postMessage('report', '*')
     // A page may have stopped our script.
     setTimeout(() => { if (asked) { asked = false; tell(read(), true) } }, 800)
-    return
-  }
-  if (m.t !== 'item') return
-  const mine = ++round
-  current = m.head
-  problems = []
-  inner = null
-  const files = new Map()
-  let at = 0
-  const parts = m.head.parts.map(part => ({ part, bytes: m.body.subarray(at, at += part.len) }))
-  for (const p of parts.slice(1)) files.set(p.part.name, p)
-  const fresh = make('div')
-  box.className = parts[0].part.kind === 'html' ? 'page' : ''
-  box.replaceChildren(fresh)
-  scrollTo(0, 0)
-  const found = problems
-  await draw(fresh, parts[0].part, parts[0].bytes, files)
-  if (mine !== round) return
-  parent.postMessage({ t: 'drawn', id: m.head.id, problems: found }, '*')
-  tell(read())
+  },
+  async item(m) {
+    const mine = ++round
+    current = m.head
+    problems = []
+    inner = null
+    const files = new Map()
+    let at = 0
+    const parts = m.head.parts.map(part => ({ part, bytes: m.body.subarray(at, at += part.len) }))
+    for (const p of parts.slice(1)) files.set(p.part.name, p)
+    const fresh = make('div')
+    box.className = parts[0].part.kind === 'html' ? 'page' : ''
+    box.replaceChildren(fresh)
+    scrollTo(0, 0)
+    const found = problems
+    await draw(fresh, parts[0].part, parts[0].bytes, files)
+    if (mine !== round) return
+    parent.postMessage({ t: 'drawn', id: m.head.id, problems: found }, '*')
+    tell(read())
+  },
+}
+
+addEventListener('message', e => {
+  const from = e.source === parent ? fromPage : e.source === htmlFrame()?.contentWindow ? fromInside : {}
+  const t = e.data?.t
+  if (Object.hasOwn(from, t)) from[t](e.data)
 })
-parent.postMessage({ t: 'ready' }, '*')
+// Then the parts of the modules are there, too.
+addEventListener('DOMContentLoaded', () => parent.postMessage({ t: 'ready' }, '*'))

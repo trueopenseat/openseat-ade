@@ -1,0 +1,19 @@
+#opens { display: flex; gap: 6px }
+#edge { height: 7px; flex: none; cursor: row-resize; border-block: 1px solid var(--line); background: #f0f3f7; touch-action: none }
+#dock { height: var(--dock, 40%); flex: none; display: flex; flex-direction: column; min-height: 90px; max-height: 85% }
+#bar { display: flex; gap: 8px; align-items: center; padding: 5px 10px }
+#bar button { padding: 3px 10px }
+#names { display: flex; gap: 4px }
+#names button[aria-current=true] { font-weight: 700; border-color: var(--act) }
+#mode { color: var(--soft); margin-right: auto }
+#screens { flex: 1; min-height: 0; background: #14181f; padding: 6px 0 0 8px; overflow: hidden; position: relative }
+#screens > div { position: absolute; inset: 6px 0 0 8px; visibility: hidden }
+#screens > .open { visibility: visible }
+@media (max-width: 760px) {
+  #edge { display: none }
+  /* The panel keeps its size, so that plots and diagrams are drawn right. */
+  #dock { position: absolute; inset: 0; height: auto; max-height: none; background: #fff; visibility: hidden }
+  #main[data-tab=console] #dock { visibility: visible; z-index: 1 }
+  #main:not([data-tab=console]) #screens > .open { visibility: hidden }
+  #hide, #opens { display: none !important }
+}

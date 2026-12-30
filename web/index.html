@@ -5,6 +5,7 @@
 <title>OpenSeat ADE</title>
 <link rel="stylesheet" href="/xterm.css">
 <link rel="stylesheet" href="/app.css">
+<!-- styles of the modules -->
 <header>
   <b>OpenSeat ADE</b>
   <span id="folder"></span>
@@ -43,31 +44,17 @@
       <button id="forward" aria-label="Forward" disabled>›</button>
       <b id="title"></b>
       <button id="ask" hidden>Ask about selection</button>
-      <span id="opens"></span>
       <button id="past" title="Everything that was shown and given">History</button>
     </div>
     <div id="view">
       <p id="empty">What the agent shows appears here.</p>
       <iframe id="frame" src="/frame" sandbox="allow-scripts" title="What the agent shows"></iframe>
     </div>
-    <div id="files" hidden></div>
-    <div id="edge" role="separator" aria-orientation="horizontal" aria-label="Height of the console" tabindex="0" hidden></div>
-    <div id="dock" hidden>
-      <div id="bar">
-        <span id="names"></span>
-        <span id="mode" role="status"></span>
-        <button id="interrupt">Interrupt</button>
-        <button id="again" hidden>Start again</button>
-        <button id="hide" aria-label="Hide the console">✕</button>
-      </div>
-      <div id="screens"></div>
-    </div>
   </section>
 </main>
 <nav id="tabs">
   <button data-tab="chat">Chat</button>
   <button data-tab="panel">Panel<span id="mark" hidden> ●<span class="spoken"> new</span></span></button>
-  <button data-tab="console" hidden>Console</button>
 </nav>
 <dialog id="finder" aria-label="Find">
   <input id="find" type="search" aria-label="Find by name" autocomplete="off">
@@ -75,5 +62,9 @@
 </dialog>
 <div id="cover" hidden><div id="card"></div></div>
 <script src="/xterm.js"></script>
-<script src="/app.js"></script>
+<script type="module" src="/agent.js"></script>
+<script type="module" src="/panel.js"></script>
+<script type="module" src="/finder.js"></script>
+<!-- scripts of the modules -->
+<script type="module" src="/start.js"></script>
 </html>

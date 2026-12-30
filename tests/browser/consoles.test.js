@@ -57,6 +57,13 @@ async function session(lang, options) {
     await s.page.locator('#screens .open').click()
     await s.page.keyboard.type(text, { delay: 5 })
   }
+  /** Waits for a line of the console. */
+  s.shows = (name, line) => s.page.waitForFunction(async ([name, line]) => {
+    if (document.readyState !== 'complete') return false
+    const { consoles } = await import('/consoles.js')
+    const b = consoles.get(name)?.terminal.buffer.active
+    return b && [...Array(b.length)].some((_, y) => b.getLine(y).translateToString(true) === line)
+  }, [name, line])
   s.mode = mode => s.page.locator('#mode', { hasText: mode }).waitFor()
   s.allow = async run => {
     await s.page.locator('#allow').click()
@@ -176,17 +183,11 @@ test('consoles', { concurrency: 3 }, async t => {
       await s.page.locator('#opens button', { hasText: 'Python' }).click()
       await s.mode('free')
       await s.page.keyboard.type('print("a" + "b" * 3)\n')
-      await s.page.waitForFunction(() => {
-        const b = consoles.get('py').terminal.buffer.active
-        return [...Array(b.length)].some((_, y) => b.getLine(y).translateToString(true) === 'abbb')
-      })
+      await s.shows('py', 'abbb')
       // It is still there after the page was loaded anew.
       await s.page.reload()
       await s.mode('free')
-      await s.page.waitForFunction(() => {
-        const b = consoles.get('py').terminal.buffer.active
-        return [...Array(b.length)].some((_, y) => b.getLine(y).translateToString(true) === 'abbb')
-      })
+      await s.shows('py', 'abbb')
       await s.type('exit()\n')
       await s.mode('ended')
       await s.page.locator('#again').click()
