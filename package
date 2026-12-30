@@ -1,0 +1,70 @@
+#!/bin/bash
+# Makes what a release consists of, in target/package: an archive with the
+# program, its licences and the definition for the OpenSeat Studio, and the
+# checksum of the archive.
+#
+#   ./package [TARGET]     else for x86_64-unknown-linux-musl
+#
+#   TAG=v1.2.3             stop if this is not the tag of the version
+#   PROFILE=dev            a quick build, to try this script
+set -euo pipefail
+cd "$(dirname "$0")"
+target=${1:-x86_64-unknown-linux-musl}
+profile=${PROFILE:-release}
+build=${CARGO_TARGET_DIR:-target}
+out=$build/package
+folder=$out/openseat-ade
+stop() { echo "package: $1" >&2; exit 1; }
+
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+[ -z "${TAG:-}" ] || [ "$TAG" = "v$version" ] || stop "the tag is $TAG, but Cargo.toml has the version $version"
+
+rm -rf "$out"
+mkdir -p "$folder/studio"
+
+# The licence of every part, before the long build. A crate brings its own.
+cargo metadata --format-version 1 --locked --filter-platform "$target" >"$out/crates.json"
+python3 - "$out/crates.json" web/vendor/licences/* licences/* >"$folder/LICENCES.txt" <<'END'
+import json, pathlib, re, sys
+
+def part(name, files):
+    for file in files:
+        print("=" * 78, f"{name}: {file.name}", "=" * 78, "", sep="\n")
+        print(file.read_text(encoding="utf-8"))
+
+sys.stdout.reconfigure(encoding="utf-8")
+print("OpenSeat ADE contains these parts. Those of Rust's own library are in LICENCES-rust.html.\n")
+for file in map(pathlib.Path, sys.argv[2:]):
+    part(file.name, [file])
+crates = json.load(open(sys.argv[1], encoding="utf-8"))["packages"]
+for crate in sorted(crates, key=lambda c: (c["name"], c["version"])):
+    if crate["source"] is None:
+        continue  # this program itself
+    name = f"{crate['name']} {crate['version']} ({crate['license']})"
+    folder = pathlib.Path(crate["manifest_path"]).parent
+    files = sorted(f for f in folder.iterdir()
+                   if f.is_file() and re.match("(UN)?LICEN[SC]E|COPY|NOTICE", f.name, re.I))
+    if not files:
+        sys.exit(f"package: {name} has no licence file")
+    part(name, files)
+END
+cp LICENSE NOTICE "$folder"
+cp studio/openseat-ade.toml "$folder/studio"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$folder/LICENCES-rust.html"
+
+cargo build --locked --target "$target" --profile "$profile"
+[ "$profile" = dev ] && profile=debug
+strip -o "$folder/openseat-ade" "$build/$target/$profile/openseat-ade"
+needs=$(readelf -dl "$folder/openseat-ade")
+if grep -E 'NEEDED|INTERP' <<<"$needs"; then stop 'the program is not static'; fi
+
+# What was tried is what goes into the archive.
+ADE=$(realpath "$folder/openseat-ade") ./check browser
+
+# The same files always give the same archive.
+file=openseat-ade-${target%%-*}-linux.tar.gz
+tar -C "$out" --sort=name --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX \
+  --mtime="@$(git log -1 --format=%ct)" -c openseat-ade | gzip -9n >"$out/$file"
+(cd "$out" && sha256sum "$file" >"$file.sha256")
+rm -r "$folder" "$out/crates.json"
+ls -l "$out"

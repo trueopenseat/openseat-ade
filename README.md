@@ -6,11 +6,42 @@ A place to work with a coding agent in the browser. On one side is the agent, in
 
 Linux only for now. It works with command-line agents that you have installed; none is included. Tried in a conversation with Claude Code. Codex, Gemini and OpenCode are set up too, but no conversation with them has been tried yet.
 
+## Install
+
+One file for Linux on x86-64, any distribution, without root:
+
+```sh
+cd "$(mktemp -d)"
+u=https://github.com/trueopenseat/openseat-ade/releases/latest/download
+f=openseat-ade-x86_64-linux.tar.gz
+curl -fLO "$u/$f" -O "$u/$f.sha256" &&
+sha256sum -c "$f.sha256" && tar -xzf "$f" &&
+install -Dm755 openseat-ade/openseat-ade ~/.local/bin/openseat-ade
+```
+
+The same lines update it, also while a session runs. The checksum finds a damaged download, not a forged release. If the shell does not find `openseat-ade`, sign in again or add `~/.local/bin` to your `PATH`. To remove it, delete that file, and if you want also `~/.config/openseat-ade` and `~/.local/state/openseat-ade`.
+
+If `curl` answers 404, there is no release yet. Build it with [Rust](https://rustup.rs) instead: `cargo build --release` makes `target/release/openseat-ade`.
+
+### For everybody on a machine, and in the OpenSeat Studio
+
+The operator takes the same lines with this as the last one:
+
+```
+sudo install -Dm755 openseat-ade/openseat-ade /usr/local/bin/openseat-ade
+```
+
+For the Studio, also:
+
+1. `sudo install -Dm644 openseat-ade/studio/openseat-ade.toml /etc/openseat-studio/session-types.d/openseat-ade.toml`
+2. Add `"openseat-ade"` to `enabled` under `[session_types]` in `studio.toml`, and start the Studio again.
+
+Program and definition belong to root, so that nobody else can change what the Studio starts. After an update of the program, replace the definition too: it names the versions it fits.
+
 ## Use
 
 ```
-cargo build --release
-target/release/openseat-ade ~/my-project
+openseat-ade ~/my-project
 ```
 
 Open the address it prints and choose your agent. Then talk to it as always, and ask it to show you things: "draw how a request is handled", "show me the difference", "make a table of the results". Select something in the panel to ask about it.
@@ -23,8 +54,6 @@ Open the address it prints and choose your agent. Then talk to it as always, and
 | `--socket PATH` | listen on a Unix socket instead of a port. For the OpenSeat Studio, which opens the page on a phone or another computer; there is no key, because the Studio checks who comes in |
 
 Ctrl-C ends the program and the agent.
-
-To offer it in the OpenSeat Studio, its operator writes a session type definition whose command is `openseat-ade --socket {socket} {workspace}`.
 
 ### Find things again
 
@@ -122,11 +151,16 @@ This was tried only with a stand-in, not yet with a real agent.
 ## Test
 
 ```
-cargo test
-cargo build && node --test tests/browser/*.test.js
+./check
 ```
 
-The second skips languages that are not installed. It needs Node.js, Python 3, `openssl` and [Playwright](https://playwright.dev) with Chromium. The needed Rust version is in `rust-toolchain.toml`.
+It runs every check and names the tests it skipped, for example of languages that are not installed. It needs Node.js, Python 3, `openssl` and [Playwright](https://playwright.dev) with Chromium. The needed Rust version is in `rust-toolchain.toml`.
+
+## Make a release
+
+`./package` builds the archive and its checksum in `target/package`, and runs the tests in the browser with exactly that program. It needs the target once: `rustup target add x86_64-unknown-linux-musl`.
+
+The version stands in `Cargo.toml` and in `studio/openseat-ade.toml`. A tag `v` and that version starts the only workflow, which checks, packages and makes a **draft** of a release. A person publishes it. Started by hand, the workflow only keeps the archive for some days. Nothing else starts it.
 
 ## Add a function
 

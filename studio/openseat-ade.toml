@@ -1,0 +1,55 @@
+# Offers the ADE in the OpenSeat Studio. The README says where the operator puts it.
+definition_version = 2
+name = "openseat-ade"
+title = "OpenSeat ADE"
+product = "OpenSeat ADE"
+# The full path, so that a copy in somebody's home folder is not started instead.
+command = ["/usr/local/bin/openseat-ade", "--socket", "{socket}", "{workspace}"]
+cwd = "workspace"
+base_path = ""
+entry_path = "/"
+needs_shell = true
+html_origin = "none"
+extensions = "none"
+origin_check = "exact"
+
+[env]
+# Agents are often in ~/.local/bin.
+PATH = "{home}/.local/bin:/usr/local/bin:/usr/bin:/bin"
+
+# The operator's own statement. The Studio's check notes it when it is older than a day.
+[licence]
+spdx = "Apache-2.0"
+source = "LICENSE in the repository openseat-ade"
+checked_date = "2026-12-30"
+
+[version]
+pinned = "0.1.0"
+range = "0.1.x"
+checked_date = "2026-12-30"
+
+[install]
+presence = ["/usr/local/bin/openseat-ade", "--version"]
+version = ["/usr/local/bin/openseat-ade", "--version"]
+
+[listener]
+form = "unix_socket"
+auth = "none_behind_socket"
+partial = false
+
+[readiness]
+kind = "http_get"
+path = "/"
+interval = "1s"
+timeout = "30s"
+
+[activity]
+signals = ["user_input", "product_busy", "cgroup_cpu", "open_streams"]
+
+[activity.busy_probe]
+path = "/busy"
+rule = "any_kernel_busy"
+
+[stop]
+signal = "SIGTERM"
+grace = "10s"
