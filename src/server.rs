@@ -25,10 +25,30 @@ script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; \
 style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; \
 frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
 
+/// How a page gets in.
+pub enum Entry {
+    /// A port of this machine, which every account and every website that is
+    /// open here can reach. So there is a key.
+    Port { port: u16, key: String },
+    /// A socket that only the same account can open, behind a server that has
+    /// checked who comes and speaks HTTPS with the browser.
+    Socket,
+}
+
 pub struct Door {
     pub app: Arc<App>,
-    pub key: String,
-    pub port: u16,
+    pub entry: Entry,
+}
+
+/// The origin that the page of this request has.
+fn own_origin(entry: &Entry, headers: &HeaderMap) -> Option<Vec<u8>> {
+    match entry {
+        Entry::Port { port, .. } => Some(format!("http://127.0.0.1:{port}").into()),
+        Entry::Socket => {
+            let host = headers.get(header::HOST)?;
+            Some([b"https://", host.as_bytes()].concat())
+        }
+    }
 }
 
 pub fn router(door: Arc<Door>) -> Router {
@@ -55,10 +75,12 @@ pub fn router(door: Arc<Door>) -> Router {
         .with_state(door)
 }
 
-/// Refuses other host names, so that no foreign name can point here.
+/// Refuses other host names on a port, so that no foreign name can point here.
 async fn guard(State(door): State<Arc<Door>>, request: Request, next: Next) -> Response {
     let host = request.headers().get(header::HOST);
-    if host.is_none_or(|h| h.as_bytes() != format!("127.0.0.1:{}", door.port).as_bytes()) {
+    if let Entry::Port { port, .. } = door.entry
+        && host.is_none_or(|h| h.as_bytes() != format!("127.0.0.1:{port}").as_bytes())
+    {
         return (
             StatusCode::FORBIDDEN,
             "Open the address that openseat-ade printed.\n",
@@ -129,11 +151,9 @@ async fn connect(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    let own = format!("http://127.0.0.1:{}", door.port);
-    if headers
-        .get(header::ORIGIN)
-        .is_none_or(|o| o.as_bytes() != own.as_bytes())
-    {
+    let own = own_origin(&door.entry, &headers);
+    let origin = headers.get(header::ORIGIN).map(|o| o.as_bytes());
+    if own.is_none() || origin != own.as_deref() {
         return StatusCode::FORBIDDEN.into_response();
     }
     upgrade
@@ -152,13 +172,20 @@ pub fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
 }
 
+fn fits(entry: &Entry, shown: &str) -> bool {
+    match entry {
+        Entry::Port { key, .. } => same(shown, key),
+        Entry::Socket => true,
+    }
+}
+
 async fn talk(door: Arc<Door>, socket: WebSocket) {
     let (mut to, mut from) = socket.split();
     let first = tokio::time::timeout(Duration::from_secs(5), from.next()).await;
     let open = matches!(
         first,
         Ok(Some(Ok(Message::Text(text))))
-            if matches!(serde_json::from_str(&text), Ok(First::Key { key }) if same(&key, &door.key))
+            if matches!(serde_json::from_str(&text), Ok(First::Key { key }) if fits(&door.entry, &key))
     );
     if !open {
         let _ = to

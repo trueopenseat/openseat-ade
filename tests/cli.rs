@@ -2,6 +2,9 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
@@ -65,12 +68,18 @@ impl Drop for Running {
     }
 }
 
-fn start() -> Running {
-    let config =
-        std::env::temp_dir().join(format!("ade-cli-{:?}.toml", std::thread::current().id()));
+/// A place of its own for each test.
+fn place(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("ade-cli-{}-{name}", std::process::id()))
+}
+
+/// Starts with an agent that says nothing by itself. Gives the first line too.
+fn launch(more: &[&str]) -> (Child, String) {
+    let config = place(&format!("{:?}.toml", std::thread::current().id()));
     std::fs::write(&config, "[agent.cat]\ncommand = [\"cat\"]\n").unwrap();
     let mut child = Command::new(PROGRAM)
         .args(["--agent", "cat", "--config", config.to_str().unwrap(), "/"])
+        .args(more)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -79,7 +88,12 @@ fn start() -> Running {
         .read_line(&mut line)
         .unwrap();
     std::fs::remove_file(&config).unwrap();
-    let (address, key) = line.trim().split_once("/#").unwrap();
+    (child, line.trim().into())
+}
+
+fn start() -> Running {
+    let (child, line) = launch(&[]);
+    let (address, key) = line.split_once("/#").unwrap();
     let address = address.strip_prefix("Open http://").unwrap().to_string();
     Running {
         child,
@@ -88,16 +102,55 @@ fn start() -> Running {
     }
 }
 
+struct OnSocket {
+    child: Child,
+    path: PathBuf,
+}
+
+impl Drop for OnSocket {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .arg(self.child.id().to_string())
+            .status();
+        let _ = self.child.wait();
+    }
+}
+
+fn start_socket(name: &str) -> OnSocket {
+    let path = place(name);
+    let (child, line) = launch(&["--socket", path.to_str().unwrap()]);
+    let ade = OnSocket { child, path };
+    assert_eq!(line, format!("Listening on {}", ade.path.display()));
+    ade
+}
+
+impl OnSocket {
+    fn get(&self, path: &str, headers: &str) -> String {
+        let stream = UnixStream::connect(&self.path).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        ask(stream, path, headers)
+    }
+}
+
 fn get(address: &str, path: &str, headers: &str) -> String {
-    let mut stream = TcpStream::connect(address).unwrap();
+    let stream = TcpStream::connect(address).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_millis(500)))
         .unwrap();
+    ask(stream, path, headers)
+}
+
+fn ask(mut stream: impl Read + Write, path: &str, headers: &str) -> String {
     write!(stream, "GET {path} HTTP/1.1\r\n{headers}\r\n").unwrap();
     let mut out = vec![];
     let _ = stream.read_to_end(&mut out);
     String::from_utf8_lossy(&out).into_owned()
 }
+
+const UPGRADE: &str = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+    Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
 
 #[test]
 fn foreign_names_and_pages_are_refused() {
@@ -117,10 +170,7 @@ fn foreign_names_and_pages_are_refused() {
     );
 
     let upgrade = |origin: &str| {
-        let headers = format!(
-            "{host}Connection: Upgrade\r\nOrigin: {origin}\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
-             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-        );
+        let headers = format!("{host}Origin: {origin}\r\n{UPGRADE}");
         get(&ade.address, "/ws", &headers)
     };
     assert!(upgrade("https://evil.example").contains(" 403 "));
@@ -158,4 +208,82 @@ fn it_ends_on_a_signal_and_cleans_up() {
     assert!(Command::new("kill").arg(&id).status().unwrap().success());
     assert!(ade.child.wait().unwrap().success());
     assert!(!found.exists());
+}
+
+#[test]
+fn a_socket_is_private_and_goes_away() {
+    let mut ade = start_socket("private");
+    let mode = std::fs::metadata(&ade.path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // No port is open beside it.
+    let sockets: Vec<String> = std::fs::read_dir(format!("/proc/{}/fd", ade.child.id()))
+        .unwrap()
+        .flatten()
+        .filter_map(|f| std::fs::read_link(f.path()).ok())
+        .filter_map(|l| {
+            let ino = l.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
+            Some(ino.to_string())
+        })
+        .collect();
+    assert!(!sockets.is_empty());
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        for line in std::fs::read_to_string(table).unwrap_or_default().lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let listens = fields.get(3) == Some(&"0A");
+            assert!(!(listens && sockets.iter().any(|s| Some(&s.as_str()) == fields.get(9))));
+        }
+    }
+
+    let id = ade.child.id().to_string();
+    assert!(Command::new("kill").arg(&id).status().unwrap().success());
+    assert!(ade.child.wait().unwrap().success());
+    assert!(!ade.path.exists());
+}
+
+/// Tries to listen where that is not possible, and gives the error.
+fn refused(path: &str) -> String {
+    let config = place(&format!("{:?}-refused.toml", std::thread::current().id()));
+    std::fs::write(&config, "[agent.cat]\ncommand = [\"cat\"]\n").unwrap();
+    let out = run(&["--config", config.to_str().unwrap(), "--socket", path]);
+    std::fs::remove_file(&config).unwrap();
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{error}");
+    assert_eq!(error.lines().count(), 1, "{error}");
+    assert!(error.contains(path), "{error}");
+    error
+}
+
+#[test]
+fn a_socket_that_is_there_is_left_alone() {
+    let path = place("there");
+    std::fs::write(&path, "mine").unwrap();
+    refused(path.to_str().unwrap());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_socket_that_cannot_be_made_is_named() {
+    refused("/no/such/x.sock");
+    refused(&format!("/tmp/{}", "x".repeat(200)));
+}
+
+#[test]
+fn on_a_socket_the_origin_fits_the_host() {
+    let ade = start_socket("origin");
+    let page = ade.get("/", "Connection: close\r\nHost: any.example\r\n");
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    for (host, origin, status) in [
+        ("s.example", Some("https://s.example"), " 101 "),
+        ("s.example:8443", Some("https://s.example:8443"), " 101 "),
+        ("s.example", Some("http://s.example"), " 403 "),
+        ("s.example", Some("https://evil.example"), " 403 "),
+        ("s.example:8443", Some("https://s.example"), " 403 "),
+        ("s.example", None, " 403 "),
+    ] {
+        let origin = origin.map_or(String::new(), |o| format!("Origin: {o}\r\n"));
+        let answer = ade.get("/ws", &format!("Host: {host}\r\n{origin}{UPGRADE}"));
+        assert!(answer.contains(status), "{host} {origin}: {answer}");
+    }
 }

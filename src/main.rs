@@ -13,10 +13,11 @@ mod wire;
 
 use std::fmt::Write;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, UnixListener};
 use tokio::signal::unix::{SignalKind, signal};
 
 const PORT: u16 = 8495;
@@ -24,10 +25,11 @@ const PORT: u16 = 8495;
 const USAGE: &str = "\
 openseat-ade: a coding agent and its panel in the browser
 
-  openseat-ade [FOLDER] [--agent NAME] [--port N] [--config FILE]
+  openseat-ade [FOLDER] [--agent NAME] [--port N | --socket PATH] [--config FILE]
 
 FOLDER is where the agent works; the current one if it is left out.
 Without --agent, the page asks once for each folder. Ctrl-C ends it.
+--socket is for the OpenSeat Studio: a Unix socket, and no key.
 ";
 
 #[derive(Debug, Default, PartialEq)]
@@ -35,6 +37,7 @@ struct Options {
     folder: Option<PathBuf>,
     agent: Option<String>,
     port: Option<u16>,
+    socket: Option<PathBuf>,
     config: Option<PathBuf>,
 }
 
@@ -55,6 +58,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         match arg.as_str() {
             "--agent" => options.agent = Some(value()?),
             "--config" => options.config = Some(value()?.into()),
+            "--socket" => options.socket = Some(value()?.into()),
             "--port" => {
                 let text = value()?;
                 let port = text.parse().ok().filter(|p| *p != 0);
@@ -64,6 +68,9 @@ fn options(args: &[String]) -> Result<Options, String> {
             folder if options.folder.is_none() => options.folder = Some(folder.into()),
             _ => return Err("only one folder is possible".into()),
         }
+    }
+    if options.port.is_some() && options.socket.is_some() {
+        return Err("--port and --socket do not go together".into());
     }
     Ok(options)
 }
@@ -119,6 +126,30 @@ async fn listen(port: Option<u16>) -> Result<TcpListener, String> {
     }
 }
 
+/// A socket in the file system, which goes away with the program.
+struct SocketFile(PathBuf);
+
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Listens where only the same account can connect. What is there already is
+/// left alone.
+fn listen_on(path: &Path) -> Result<(UnixListener, SocketFile), String> {
+    let text = |e: std::io::Error| format!("{}: {e}", path.display());
+    let listener = UnixListener::bind(path).map_err(text)?;
+    let file = SocketFile(path.into());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(text)?;
+    Ok((listener, file))
+}
+
+enum Listener {
+    Port(TcpListener),
+    Socket(UnixListener),
+}
+
 async fn serve(options: Options) -> Result<(), String> {
     let folder = options.folder.unwrap_or_else(|| ".".into());
     let folder = std::fs::canonicalize(&folder)
@@ -152,8 +183,14 @@ async fn serve(options: Options) -> Result<(), String> {
     ] {
         signals.push(signal(kind).map_err(|e| e.to_string())?);
     }
-    let listener = listen(options.port).await?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    // The file goes away when this function ends.
+    let (listener, file) = match &options.socket {
+        Some(path) => {
+            let (listener, file) = listen_on(path)?;
+            (Listener::Socket(listener), Some(file))
+        }
+        None => (Listener::Port(listen(options.port).await?), None),
+    };
     let mailbox =
         mailbox::Mailbox::create().map_err(|e| format!("cannot make a folder in /tmp: {e}"))?;
     let app = app::App::new(
@@ -163,17 +200,33 @@ async fn serve(options: Options) -> Result<(), String> {
         mailbox.command(),
         &config::history_dir(),
     );
-    let key = random_hex(16);
-    println!("Open http://127.0.0.1:{port}/#{key}");
-
-    let door = Arc::new(server::Door {
+    let entry = match &listener {
+        Listener::Port(listener) => {
+            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+            let key = random_hex(16);
+            println!("Open http://127.0.0.1:{port}/#{key}");
+            server::Entry::Port { port, key }
+        }
+        Listener::Socket(_) => {
+            if let Some(file) = &file {
+                println!("Listening on {}", file.0.display());
+            }
+            server::Entry::Socket
+        }
+    };
+    let router = server::router(Arc::new(server::Door {
         app: app.clone(),
-        key,
-        port,
-    });
+        entry,
+    }));
+    let page = async {
+        match listener {
+            Listener::Port(listener) => axum::serve(listener, router).await,
+            Listener::Socket(listener) => axum::serve(listener, router).await,
+        }
+    };
     let answers = app.clone();
     let result = tokio::select! {
-        r = axum::serve(listener, server::router(door)) => r.map_err(|e| e.to_string()),
+        r = page => r.map_err(|e| e.to_string()),
         r = mailbox.serve(move |request, body| {
             let app = answers.clone();
             async move { app.answer(request, body).await }
@@ -226,7 +279,17 @@ mod tests {
         let o = parse("work --agent claude --port 9000").unwrap();
         assert_eq!(o.folder, Some("work".into()));
         assert_eq!((o.agent.as_deref(), o.port), (Some("claude"), Some(9000)));
-        for bad in ["--port 0", "--port", "--fast", "a b"] {
+        let o = parse("work --socket /run/x.sock").unwrap();
+        assert_eq!(o.socket, Some("/run/x.sock".into()));
+        for bad in [
+            "--socket",
+            "--socket /x --port 9000",
+            "--port 9000 --socket /x",
+            "--port 0",
+            "--port",
+            "--fast",
+            "a b",
+        ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
