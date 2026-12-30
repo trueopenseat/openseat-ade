@@ -6,7 +6,7 @@ const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
 const { chromium } = require('playwright')
-const { end, start, stop } = require('./harness.js')
+const { end, firefox, start, stop } = require('./harness.js')
 
 const own = process.env.BROWSER ?? chromium.executablePath()
 const config = `[browser]\ncommand = ["${own}"]\n`
@@ -242,11 +242,10 @@ test('the browser', { concurrency: 2 }, async t => {
       // The wheel reaches the page, and so does what is pasted.
       await s.page.mouse.wheel(0, 900)
       await until(async () => /at true/.test((await s.agent('ade browse read')).out), 'it scrolls')
-      await s.page.locator('#web').evaluate(web => {
-        const data = new DataTransfer()
-        data.setData('text/plain', 'żółw')
-        web.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
-      })
+      await s.page.fill('#text', 'żółw')
+      await s.page.press('#text', 'Control+a')
+      await s.page.press('#text', 'Control+c')
+      await s.page.press('#web', 'Control+v')
       await until(async () => /Two żółw/.test((await s.agent('ade browse read')).out), 'it is pasted')
       // The person can go somewhere too, but not everywhere.
       await s.page.fill('#address', 'file:///etc/passwd')
@@ -579,15 +578,21 @@ test('the browser', { concurrency: 2 }, async t => {
       await s.page.getByRole('button', { name: 'Type', exact: true }).click()
       await s.page.getByRole('button', { name: 'Delete a letter' }).click()
       await s.page.locator('#web-typing').getByRole('button', { name: 'Enter', exact: true }).click()
-      const finger = await s.context.newCDPSession(s.page)
       const [x, y] = await at(s, 200, 400)
-      const touch = (type, y) => finger.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] })
-      await touch('touchStart', y)
-      for (let i = 1; i <= 10; i++) {
-        await touch('touchMove', y - 30 * i)
-        await s.page.evaluate(() => new Promise(requestAnimationFrame))
+      if (firefox) {
+        // Playwright can only tap there, not move a finger.
+        await s.page.mouse.move(x, y)
+        await s.page.mouse.wheel(0, 300)
+      } else {
+        const finger = await s.context.newCDPSession(s.page)
+        const touch = (type, y) => finger.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] })
+        await touch('touchStart', y)
+        for (let i = 1; i <= 10; i++) {
+          await touch('touchMove', y - 30 * i)
+          await s.page.evaluate(() => new Promise(requestAnimationFrame))
+        }
+        await touch('touchEnd')
       }
-      await touch('touchEnd')
       await s.page.locator('[data-tab=chat]').click()
       await until(async () => /hell entered at true wide 412/.test((await s.agent('ade browse read')).out), 'the page has it all')
       assert.deepEqual(s.outside, [])

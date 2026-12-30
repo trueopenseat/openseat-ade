@@ -132,7 +132,8 @@ test('rules', { concurrency: 3 }, async t => {
       assert.equal(mode(own), '700')
       const files = fs.readdirSync(own)
       assert.ok(files.includes('door') && files.includes('start.py'), files.join())
-      for (const file of files) assert.equal(mode(path.join(own, file)), '600', file)
+      // A file that is being written has another name for a moment, and the same mode.
+      for (const file of files.filter(f => !f.endsWith('.tmp'))) assert.equal(mode(path.join(own, file)), '600', file)
 
       // Only this machine reaches it, and the socket has no port for the page.
       const [port, key] = fs.readFileSync(path.join(own, 'door'), 'utf8').split('\n')

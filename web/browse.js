@@ -219,11 +219,13 @@ const key = down => e => {
 }
 web.onkeydown = key(true)
 web.onkeyup = key(false)
-web.onpaste = e => {
+// Firefox tells the page of it, and not the canvas.
+document.addEventListener('paste', e => {
+  if (document.activeElement !== web) return
   e.preventDefault()
   const pasted = e.clipboardData.getData('text/plain')
   if (pasted) say('text', { text: pasted })
-}
+})
 
 commands(() => open && [
   ['Go to the browser', () => {
