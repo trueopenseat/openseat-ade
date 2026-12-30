@@ -171,12 +171,15 @@ test('together', { concurrency: 3 }, async t => {
       await again()
       await s.page.locator('#wish', { hasText: 'run code in consoles' }).waitFor()
       await s.page.locator('#allow').click()
-      const shows = line => s.page.waitForFunction(async line => {
-        if (document.readyState !== 'complete') return false
-        const { consoles } = await import('/consoles.js')
-        const b = consoles.get('py')?.terminal.buffer.active
-        return b && [...Array(b.length)].some((_, y) => b.getLine(y).translateToString(true) === line)
-      }, line)
+      const shows = async line => {
+        const there = () => s.page.evaluate(async line => {
+          if (document.readyState !== 'complete') return false
+          const { consoles } = await import('/consoles.js')
+          const b = consoles.get('py')?.terminal.buffer.active
+          return !!b && [...Array(b.length)].some((_, y) => b.getLine(y).translateToString(true) === line)
+        }, line)
+        while (!await there()) await s.page.waitForTimeout(50)
+      }
       await shows('begun')
       await again()
       await shows('begun')
