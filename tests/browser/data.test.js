@@ -167,15 +167,16 @@ test('data', { concurrency: 3 }, async t => {
         const nosy = 'onmessage = e => parent.postMessage("LEAK", "*"); parent.parent.postMessage({ t: "data", name: "secret.bin", n: 0 }, "*")'
         addEventListener('message', e => { if (e.data === 'LEAK') say('LEAK to a stranger') })
         frame({ srcdoc: '<script>' + nosy + '<\\/script>' })
-        say('all tried')
-        setTimeout(() => location = to('away'), 500)`))
+        onclick = () => { location = to('away') }
+        say('all tried')`))
       const inner = s.item().frameLocator('iframe[title=Page]')
       const shown = s.agent('ade show p.html secret.bin')
       await inner.getByText('all tried').waitFor()
       const text = await inner.locator('body').innerText()
       for (const name of ['fetch', 'import', 'module', 'worker', 'source']) assert.ok(text.includes(`${name} refused`), text)
       assert.ok(!text.includes('LEAK'), text)
-      // The page has left by then, for an error of the browser.
+      // The page leaves for an error of the browser.
+      await inner.getByText('all tried').click()
       await inner.getByText('all tried').waitFor({ state: 'detached' })
       await shown
       s.file('a.md', '# After')
