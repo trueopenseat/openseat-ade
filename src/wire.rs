@@ -32,6 +32,8 @@ pub enum Kind {
     Mermaid,
     Diff,
     Text,
+    /// Never drawn. The page of an HTML item asks for it.
+    Data,
 }
 
 /// One file inside a request. The contents follow each other in the body.

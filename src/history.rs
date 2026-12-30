@@ -2,7 +2,7 @@
 //!
 //! One file for each entry: a line of JSON, then the content.
 
-use crate::wire::{Part, VERSION, pack, unpack};
+use crate::wire::{Kind, Part, VERSION, pack, unpack};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -12,6 +12,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The oldest entries go when there are more, or when they weigh more.
 const ENTRIES: usize = 500;
 const SIZE: u64 = 500 << 20;
+/// Pages with data are large and come often while the agent tries things. So
+/// that they do not push out all else, they have a limit of their own.
+const DATA: u64 = 200 << 20;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Head {
@@ -176,10 +179,23 @@ impl History {
     }
 
     fn prune(&mut self) {
-        let mut size: u64 = self.entries.iter().map(|e| e.size).sum();
-        while self.entries.len() > ENTRIES || self.entries.len() > 1 && size > SIZE {
-            size -= self.entries[0].size;
-            self.remove(self.entries[0].id);
+        self.shrink(DATA, |e| e.parts.iter().any(|p| p.kind == Kind::Data));
+        self.shrink(SIZE, |_| true);
+    }
+
+    /// Removes the oldest of these entries, but never the newest.
+    fn shrink(&mut self, most: u64, which: fn(&Entry) -> bool) {
+        let found = self.entries.iter().filter(|e| which(e));
+        let found: Vec<_> = found.map(|e| (e.id, e.size)).collect();
+        let mut count = found.len();
+        let mut size: u64 = found.iter().map(|e| e.1).sum();
+        for (id, weight) in found {
+            if count <= ENTRIES && (count <= 1 || size <= most) {
+                break;
+            }
+            count -= 1;
+            size -= weight;
+            self.remove(id);
         }
     }
 
@@ -243,7 +259,6 @@ pub fn age(id: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::Kind;
     use std::os::unix::fs::PermissionsExt;
 
     struct Dir(PathBuf);
@@ -310,5 +325,27 @@ mod tests {
         assert_eq!(h.entries().len(), ENTRIES);
         assert_eq!(h.entries()[0].title, "3");
         assert_eq!(h.body(h.entries()[0].id).unwrap(), b"x");
+    }
+
+    #[test]
+    fn data_does_not_push_out_the_rest() {
+        // Without a disk, so that nothing large is written.
+        let mut h = History::open(Path::new("/proc/no"), Path::new("/a"));
+        add(&mut h, "note", "x");
+        for n in 0..10 {
+            let part = |name: &str, kind, len| Part {
+                name: name.into(),
+                kind,
+                mime: String::new(),
+                len,
+            };
+            let parts = vec![
+                part("p.html", Kind::Html, 0),
+                part("x", Kind::Data, 30 << 20),
+            ];
+            h.add(&n.to_string(), false, parts, vec![0; 30 << 20]);
+        }
+        let titles: Vec<_> = h.entries().iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["note", "4", "5", "6", "7", "8", "9"]);
     }
 }
