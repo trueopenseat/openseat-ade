@@ -633,7 +633,11 @@ mod tests {
             c.term = Some(term.unwrap());
             c.output(b"\x1b]777;ade;ready\x07> ");
             let mut all = String::new();
-            while let Some(Event::Output(data)) = heard.recv().await {
+            // The terminal shows it as ^C, also where the signal is ignored.
+            while !all.contains("^C") {
+                let Some(Event::Output(data)) = heard.recv().await else {
+                    panic!("it has ended: {all}");
+                };
                 let before = all.contains("up");
                 all += &String::from_utf8_lossy(&data);
                 if !before && all.contains("up") {
@@ -647,9 +651,9 @@ mod tests {
                     c.output(b"\x1b]777;ade;start\x07");
                 }
             }
-            // The interruption has ended it, but not before it had the call.
             assert!(all.contains("got call"), "{all}");
             assert_eq!(c.run.unwrap().how.as_deref(), Some("stopped"));
+            crate::term::end(c.term.unwrap().group(), std::time::Duration::ZERO).await;
         }
     }
 
