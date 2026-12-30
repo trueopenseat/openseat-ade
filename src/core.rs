@@ -37,10 +37,11 @@ pub struct Setup {
 }
 
 pub struct Core {
-    pub setup: Setup,
+    pub setup: Arc<Setup>,
+    /// Each module has its own, see `Page`.
     pub page: Arc<Page>,
     modules: Vec<&'static Module>,
-    state: Lock<State>,
+    state: Arc<Lock<State>>,
 }
 
 pub struct State {
@@ -119,10 +120,20 @@ impl Core {
             items: Items::new(page.clone(), dir, history),
         };
         Arc::new(Core {
-            setup,
+            setup: Arc::new(setup),
             page,
             modules,
-            state: Lock::new(Level::Core, state),
+            state: Arc::new(Lock::new(Level::Core, state)),
+        })
+    }
+
+    /// The same core, with a page of its own for a module.
+    pub fn for_module(&self) -> Arc<Self> {
+        Arc::new(Core {
+            setup: self.setup.clone(),
+            page: self.page.for_module(),
+            modules: self.modules.clone(),
+            state: self.state.clone(),
         })
     }
 

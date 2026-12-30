@@ -16,7 +16,7 @@ const ANSWERS: Duration = Duration::from_secs(36);
 
 pub struct App {
     core: Arc<Core>,
-    modules: Vec<(&'static Module, Arc<dyn Running>)>,
+    modules: Vec<(&'static Module, Arc<Core>, Arc<dyn Running>)>,
     /// Held while a page connects, leaves or is heard, so that an old page
     /// and a new one never mix.
     turn: Lock<Turn>,
@@ -37,7 +37,10 @@ impl App {
         modules: Vec<&'static Module>,
     ) -> Arc<Self> {
         let core = Core::new(setup, agent, history, modules.clone());
-        let modules = modules.into_iter().map(|m| (m, (m.start)(core.clone())));
+        let modules = modules.into_iter().map(|m| {
+            let core = core.for_module();
+            (m, core.clone(), (m.start)(core))
+        });
         Arc::new(App {
             modules: modules.collect(),
             core,
@@ -46,11 +49,11 @@ impl App {
     }
 
     pub fn modules(&self) -> impl Iterator<Item = &'static Module> {
-        self.modules.iter().map(|(m, _)| *m)
+        self.modules.iter().map(|(m, ..)| *m)
     }
 
     fn running(&self) -> impl Iterator<Item = &Arc<dyn Running>> {
-        self.modules.iter().map(|(_, r)| r)
+        self.modules.iter().map(|(.., r)| r)
     }
 
     /// A page has shown the key. It takes over from the one before.
@@ -59,8 +62,9 @@ impl App {
         turn.pages += 1;
         turn.page = Some(turn.pages);
         self.core.attach(to, slow);
-        for module in self.running() {
+        for (_, core, module) in &self.modules {
             module.attach();
+            core.page.open();
         }
         self.core.attached();
         turn.pages
@@ -87,7 +91,7 @@ impl App {
         let Some(t) = message["t"].as_str() else {
             return;
         };
-        for (module, running) in &self.modules {
+        for (module, _, running) in &self.modules {
             if module.hears.contains(&t) {
                 running.clone().hear(message.clone());
             }
@@ -99,8 +103,8 @@ impl App {
         let until = tokio::time::Instant::now() + ANSWERS;
         let command = request["cmd"].as_str().unwrap_or_default();
         let mut modules = self.modules.iter();
-        match modules.find(|(m, _)| m.commands.contains(&command)) {
-            Some((_, running)) => running.clone().answer(request, body, until).await,
+        match modules.find(|(m, ..)| m.commands.contains(&command)) {
+            Some((.., running)) => running.clone().answer(request, body, until).await,
             None => Answer::new(
                 1,
                 format!("the request was refused: there is no command {command:?}."),
@@ -172,9 +176,31 @@ mod tests {
         heads
     }
 
+    /// Whether a script names the file of a module. The quotes and the way in
+    /// which it is written do not matter.
+    fn uses(script: &str, module: &str) -> bool {
+        script.contains(&format!("/{module}.js"))
+    }
+
+    #[test]
+    fn a_script_that_uses_a_module_is_found() {
+        for script in [
+            "import { a } from '/give.js'",
+            "import { a } from \"/give.js\"",
+            "import './give.js'",
+            "await import(`/give.js`)",
+            "import a from '/give.js?x'",
+        ] {
+            assert!(uses(script, "give"), "{script}");
+            assert!(!uses(script, "ive"), "{script}");
+        }
+    }
+
     #[test]
     fn names_are_unique_and_scripts_use_only_the_core() {
         let mut seen = vec!["page", "agent", "terminal", "panel", "finder", "start"];
+        // The program serves these too, as a style or a script.
+        seen.extend(["app", "xterm"]);
         let core = seen.len();
         for module in MODULES {
             assert!(!seen.contains(&module.name), "{}", module.name);
@@ -182,7 +208,7 @@ mod tests {
         }
         for module in MODULES {
             for other in &seen[core..] {
-                assert!(!module.script.contains(&format!("'/{other}.js'")));
+                assert!(!uses(module.script, other), "{} uses {other}", module.name);
             }
         }
         let unique = |all: Vec<&str>| {
@@ -272,6 +298,57 @@ mod tests {
         types.retain(|t| known.contains(&t.as_str()));
         assert_eq!(types, known);
         asked.abort();
+    }
+
+    /// Something happens in a module while a page connects: before the module
+    /// had its turn, and in the moment after.
+    struct Hasty {
+        core: Arc<Core>,
+        past: bool,
+    }
+
+    impl Running for Hasty {
+        fn attach(&self) {
+            let live = |n: u32| {
+                std::thread::scope(|s| {
+                    s.spawn(|| self.core.page.tell(json!({"t": "live", "n": n}), &[]));
+                });
+            };
+            live(1);
+            if self.past {
+                self.core.page.tell(json!({"t": "past"}), &[]);
+            }
+            live(2);
+        }
+    }
+
+    #[test]
+    fn a_module_is_heard_only_after_its_past() {
+        fn start<const PAST: bool>(core: Arc<Core>) -> Arc<dyn Running> {
+            Arc::new(Hasty { core, past: PAST })
+        }
+        static WITH: Module = Module {
+            name: "with",
+            start: start::<true>,
+            ..Module::NONE
+        };
+        static WITHOUT: Module = Module {
+            name: "without",
+            start: start::<false>,
+            ..Module::NONE
+        };
+        let app = App::new(setup(), None, Path::new(NOWHERE), vec![&WITH, &WITHOUT]);
+        for _ in 0..2 {
+            let (to, mut from) = mpsc::channel(PAGE_QUEUE);
+            app.attach(to, Arc::default());
+            let got = heads(&mut from);
+            let got: Vec<_> = (got.iter())
+                .filter(|h| ["live", "past"].contains(&h["t"].as_str().unwrap()))
+                .map(|h| h["n"].as_u64().unwrap_or(0))
+                .collect();
+            // The past holds the first already. Without one, nothing is lost.
+            assert_eq!(got, [0, 2, 1, 2]);
+        }
     }
 
     #[tokio::test]
