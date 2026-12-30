@@ -95,6 +95,20 @@ intro = ["--system-prompt", "{intro}"]  # how it takes the text about the panel
 resume = ["--continue"]                 # how it continues the last conversation
 ```
 
+### A chat instead of the terminal
+
+An agent that speaks version 1 of the [Agent Client Protocol](https://agentclientprotocol.com) can have a simpler chat in place of its terminal, which is easier on a phone. Name the command that starts it in this mode, and add `chat`:
+
+```toml
+[agent.gemini-chat]
+command = ["gemini", "--acp"]
+chat = "acp"
+```
+
+The panel, the consoles and `ade` work as before. `intro` and `resume` are not needed. Sign in to the agent in a terminal first. *Stop* ends the work on a message; "Stop the agent" in the box of commands ends the agent.
+
+This was tried only with a stand-in, not yet with a real agent.
+
 ## Security
 
 - The program listens on this machine only. The address contains a key; whoever has it controls the agent.
@@ -102,6 +116,7 @@ resume = ["--continue"]                 # how it continues the last conversation
 - What the agent shows runs in a locked frame: it cannot reach the page or your files, and cannot load or send anything by HTTP or WebSocket. A page gets only the data that was shown with it. One gap is known: WebRTC, which browsers do not let a page forbid.
 - The question about earlier sessions keeps an honest agent out. An agent that may read your home folder could read the files of the history itself.
 - Code in a console runs as you, outside any sandbox that the agent has of its own. That is why the page asks first.
+- In a chat, the agent asks before it does something only if its own settings say so. The question shows the whole command and marks the agent's own words, because they can be wrong. Some agents run commands from the settings in a folder without asking, so the page asks once whether you trust the folder.
 - The agent itself is not locked in. It can do what you can do, within its own permissions.
 
 ## Test

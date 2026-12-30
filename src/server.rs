@@ -64,6 +64,7 @@ pub fn router(door: Arc<Door>) -> Router {
     let mut router = Router::new()
         .route("/", get(async move || html(PAGE_POLICY, page.clone())))
         .route("/app.css", file(style, include_str!("../web/app.css")))
+        .route("/chat.css", file(style, include_str!("../web/chat.css")))
         .route(
             "/xterm.js",
             file(script, include_str!("../web/vendor/xterm.js")),
@@ -130,9 +131,11 @@ fn html(policy: &'static str, body: impl IntoResponse) -> Response {
 }
 
 /// The scripts of the core. What a module's script imports is in them.
-const SCRIPTS: [(&str, &str); 6] = [
+const SCRIPTS: [(&str, &str); 8] = [
     ("page", include_str!("../web/page.js")),
     ("terminal", include_str!("../web/terminal.js")),
+    ("marked", include_str!("../web/vendor/marked.umd.js")),
+    ("chat", include_str!("../web/chat.js")),
     ("agent", include_str!("../web/agent.js")),
     ("panel", include_str!("../web/panel.js")),
     ("finder", include_str!("../web/finder.js")),

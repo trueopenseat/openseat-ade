@@ -198,9 +198,11 @@ mod tests {
 
     #[test]
     fn names_are_unique_and_scripts_use_only_the_core() {
-        let mut seen = vec!["page", "agent", "terminal", "panel", "finder", "start"];
+        let mut seen = vec![
+            "page", "agent", "terminal", "chat", "panel", "finder", "start",
+        ];
         // The program serves these too, as a style or a script.
-        seen.extend(["app", "xterm"]);
+        seen.extend(["app", "xterm", "marked"]);
         let core = seen.len();
         for module in MODULES {
             assert!(!seen.contains(&module.name), "{}", module.name);

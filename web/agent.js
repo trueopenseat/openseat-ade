@@ -1,6 +1,7 @@
-// The agent's side: its terminal, the message field, its start and end.
+// The agent's side: its terminal or conversation, the message field, its start and end.
 
 import { $, button, commands, cover, narrow, on, send, tab, typingInto } from '/page.js'
+import { sayInChat, showChat } from '/chat.js'
 import { makeTerminal } from '/terminal.js'
 
 export const terminal = makeTerminal($('terminal'), null)
@@ -43,6 +44,7 @@ const pause = ms => new Promise(done => setTimeout(done, ms))
 let before = null
 function say(text) {
   if (session?.state !== 'running') return false
+  if (session.chat) return sayInChat(text)
   notice('')
   before = letters()
   send({ t: 'message', text, paste: terminal.modes.bracketedPasteMode })
@@ -102,7 +104,7 @@ export function compose(text) {
 
 commands(() => [
   ['Write a message', () => { tab('chat'); field.focus() }],
-  ['Go to the terminal', () => { tab('chat'); terminal.focus() }],
+  !session?.chat && ['Go to the terminal', () => { tab('chat'); terminal.focus() }],
 ])
 
 /** What can be done with the agent. They come last in the finder. */
@@ -124,9 +126,23 @@ function showSession(s) {
   $('agent').textContent = s.agent ?? ''
   document.title = `${s.folder.split('/').pop() || '/'} – OpenSeat ADE`
   $('send').disabled = s.state !== 'running'
+  showChat(s)
+  const others = s.agents.filter(a => a !== s.agent)
+  const another = others.length ? [button('Another agent', () => showSession({ ...s, agent: null }))] : []
   if (!s.agent) {
     cover('Which agent?', 'It works in this folder. The choice is remembered.',
       ...s.agents.map(agent => button(agent, () => { cover(''); send({ t: 'start', agent }) })))
+    return
+  }
+  if (s.trust) {
+    // No comes first, because Enter takes it.
+    cover('Do you trust this folder?', `Files in ${s.folder} can make ${s.agent} run commands without a question. ` +
+      'Say yes only if you know where they come from.',
+      button('No', () => {
+        cover('')
+        notice(`${s.agent} was not started.`, button('Start again', () => showSession(s)), ...another)
+      }),
+      button(`Yes, start ${s.agent}`, () => { cover(''); send({ t: 'start', trust: true }) }))
     return
   }
   cover('')
@@ -137,10 +153,9 @@ function showSession(s) {
     } else notice('')
   } else if (s.state === 'ended' || s.trouble) {
     const why = s.trouble ?? (s.exit === null ? 'The agent was stopped.' : `The agent ended with code ${s.exit}.`)
-    const others = s.agents.filter(a => a !== s.agent)
     notice(why, button('Start again', () => send({ t: 'start' })),
       ...(s.resume ? [button('Continue the last conversation', () => send({ t: 'start', resume: true }))] : []),
-      ...(others.length ? [button('Another agent', () => showSession({ ...s, agent: null }))] : []))
+      ...another)
   }
 }
 
