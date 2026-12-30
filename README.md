@@ -75,7 +75,7 @@ The agent runs code in a console that you see, and you can type in it too. You s
 | | Needs | In the panel |
 | --- | --- | --- |
 | R | `R` | plots, `View(x)`, help, HTML widgets |
-| Python | `python3`; `.venv` in the folder comes first; uses IPython if it is there | matplotlib figures, pandas and polars tables, objects with an HTML or PNG form, `view(x)` |
+| Python | `python3`; `.venv` in the folder comes first; uses IPython if it is there | matplotlib figures, pandas and polars tables, objects with an HTML or PNG form, `view(x)`, also for a list of dictionaries |
 | Julia | `julia` | whatever can show itself as PNG, SVG or HTML |
 | Elixir | `iex` | `view(x)`: lists of maps as tables, the rest as text |
 

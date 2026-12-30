@@ -205,11 +205,26 @@ function reporter() {
   const read = () => {
     const seen = []
     const all = []
-    const names = 'h1,h2,h3,h4,h5,h6,p,li,td,th,pre,dt,dd,label,button,figcaption,canvas,text,.nodeLabel,.d2h-code-line,.d2h-file-name'
+    const blocks = 'h1,h2,h3,h4,h5,h6,p,li,pre,dt,dd,label,button,figcaption,canvas,text,.nodeLabel,.d2h-file-name'
+    const names = `${blocks},tr,td,th`
+    // A row is read as one line, unless its cells hold more than text.
+    const whole = row => row && !row.querySelector(`${blocks},tr`)
+    const line = row => {
+      const code = row.querySelector('.d2h-code-line-ctn')
+      if (code) {
+        // A line of a change: its number, its sign, and the code with its spaces.
+        const number = row.cells[0].textContent.trim().split(/\s+/).at(-1)
+        return `${number} ${code.previousElementSibling?.textContent.trim() || ' '} ${code.textContent.trimEnd()}`
+      }
+      const cells = [...row.cells].map(cell => (cell.getAttribute('aria-label') || cell.textContent).trim().replace(/\s+/g, ' '))
+      if (row.querySelector('.d2h-info')) return cells.join(' ').trim()
+      return cells.some(Boolean) ? cells.join(' | ') : ''
+    }
     const nodes = document.querySelectorAll(names)
     for (const node of nodes) {
-      if (node.querySelector(names)) continue
-      const text = (node.getAttribute('aria-label') || node.textContent).trim().replace(/[ \t]+/g, ' ')
+      const row = node.matches('tr')
+      if (row ? !whole(node) : node.querySelector(names) || whole(node.closest('tr'))) continue
+      const text = row ? line(node) : (node.getAttribute('aria-label') || node.textContent).trim().replace(/[ \t]+/g, ' ')
       if (!text) continue
       all.push(text)
       const r = node.getBoundingClientRect()

@@ -146,6 +146,19 @@ test('consoles', { concurrency: 3 }, async t => {
       assert.deepEqual(s.outside, [])
     }),
 
+    it('Python: view shows a list of dictionaries as a table', !languages.py.there && 'not installed', async () => {
+      const s = await session('py')
+      const out = await s.allow(s.run('rows = [{"a": 1, "b": "x, y"}, {"a": 2, "c": None}]\nview(rows)\nview([{"a": 1}] * 1200, "many")'))
+      assert.match(out.out, /In the panel: rows \(2 rows\)\nIn the panel: many \(the first 1000 of 1200 rows\)/)
+      await s.agent('ade open "rows (2 rows)"')
+      await s.item().locator('td', { hasText: 'x, y' }).waitFor()
+      assert.deepEqual(await s.item().locator('th').allInnerTexts(), ['a', 'b', 'c'])
+      // Without view it is only printed, and what is no table stays text.
+      assert.doesNotMatch((await s.run('rows')).out, /In the panel/)
+      assert.match((await s.run('view([1, {}], "mixed")')).out, /In the panel: mixed$/m)
+      await s.item().getByText('[1, {}]').waitFor()
+    }),
+
     it('Julia and Elixir show things as well', !(languages.jl.there && languages.ex.there) && 'not installed', async () => {
       const s = await session('jl')
       const plot = await s.allow(s.run(`struct P end; Base.show(io::IO, ::MIME"image/svg+xml", ::P) = print(io, "${SVG}")\nP()`))

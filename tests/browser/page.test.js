@@ -65,6 +65,23 @@ test('all', parallel, async t => {
       assert.deepEqual(s.outside, [])
     }),
 
+    it('the agent reads tables and changes row by row', async () => {
+      const s = await start()
+      await s.sees('>')
+      s.file('t.md', '| sum | before | after |\n|---|---|---|\n| 600 | 540 | 480 |\n| 700 | | 560 |\n\nThe end.\n')
+      await s.agent('ade show t.md')
+      const table = await s.agent('ade look')
+      assert.match(table.out, /^sum \| before \| after\n600 \| 540 \| 480\n700 \| {2}\| 560\nThe end\.$/m)
+      // A cell with paragraphs is read, and so are the cells beside it.
+      s.file('t.html', '<table><tr><td>left<td><p>one<p>two</table>')
+      await s.agent('ade show t.html')
+      assert.match((await s.agent('ade look')).out, /^left\none\ntwo$/m)
+      s.file('c.py', 'def f(x):\n    if x:\n        return 1\n')
+      await s.agent("git init -q . && git add c.py && sed -i 's/return 1/return 2/' c.py && ade show --diff")
+      const change = await s.agent('ade look')
+      assert.match(change.out, /^2 {7}if x:\n3 - {9}return 1\n3 \+ {9}return 2$/m)
+    }),
+
     it('mistakes are told to the agent', async () => {
       const s = await start()
       await s.sees('>')

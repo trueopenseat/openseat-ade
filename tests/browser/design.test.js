@@ -195,6 +195,19 @@ test('design', { concurrency: 3 }, async t => {
       await fits('no connection')
     })),
 
+    it('lines of a change are equally high on a phone', async () => {
+      const s = await start({ ...phone })
+      await s.sees('>')
+      s.file('c.diff', '--- a/c\n+++ b/c\n@@ -98,3 +98,3 @@\n one\n-two\n+three\n four\n')
+      await s.agent('ade show c.diff')
+      await s.page.click('[data-tab=panel]')
+      const lines = s.item().locator('tr:has(.d2h-code-line-ctn)')
+      await lines.first().waitFor()
+      const seen = await lines.evaluateAll(all => all.map(line => [line.querySelector('.d2h-code-linenumber').innerText.trim(), Math.round(line.getBoundingClientRect().height)]))
+      assert.deepEqual(seen.map(([number]) => number), ['98', '99', '99', '100'])
+      assert.equal(new Set(seen.map(([, height]) => height)).size, 1, JSON.stringify(seen))
+    }),
+
     it('the newest file is in sight', async () => {
       const s = await start(phone)
       await s.sees('INTRO')

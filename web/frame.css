@@ -27,3 +27,5 @@ iframe { width: 100%; height: 70vh; border: 0; display: block; color-scheme: lig
 .d2h-diff-table td { padding: 0; border-block: 0 }
 .d2h-diff-table .d2h-code-linenumber { display: table-cell; position: static; width: 9em; border-block: 0 }
 .d2h-code-line { padding: 0 8px; width: auto }
+/* No room for both numbers of a line: only the new one. */
+@media (max-width: 600px) { .line-num1:has(+ .line-num2:not(:empty)) { display: none } }

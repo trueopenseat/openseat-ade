@@ -2,7 +2,7 @@
 # loads too. Standard library only. If IPython is there, it becomes the shell.
 # It leaves nothing in the global names.
 def _start():
-    import ast, atexit, builtins, html, io, json, os, socket, struct, sys, threading, traceback
+    import ast, atexit, builtins, csv, html, io, json, os, socket, struct, sys, threading, traceback
     from importlib import util
 
     folder = os.environ.pop("ADE_CONSOLE")
@@ -128,6 +128,16 @@ def _start():
         if kind == ("polars", "DataFrame"):
             return x.head(1000).write_csv(), len(x)
 
+    def dictionaries(x):
+        """The same for a list of dictionaries."""
+        if isinstance(x, (list, tuple)) and any(x) and all(isinstance(row, dict) for row in x):
+            names = list(dict.fromkeys(name for row in x[:1000] for name in row))
+            text = io.StringIO()
+            lines = csv.writer(text)
+            lines.writerow(names)
+            lines.writerows([row.get(name) for name in names] for row in x[:1000])
+            return text.getvalue(), len(x)
+
     def variable(x):
         names = (k for k, v in list(names_of().items()) if v is x and k[0] != "_")
         return next(names, None)
@@ -135,7 +145,7 @@ def _start():
     def rich(x, name=None, everything=False):
         try:
             name = short(name or variable(x) or getattr(x, "name", None) or type(x).__name__)
-            found = table(x)
+            found = table(x) or everything and dictionaries(x)
             if found:
                 rows = "the first 1000 of %d rows" if found[1] > 1000 else "%d rows"
                 return send("table", f"{name} ({rows % found[1]})", found[0])
