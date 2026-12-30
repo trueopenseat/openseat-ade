@@ -24,6 +24,8 @@ Open the address it prints and choose your agent. Then talk to it as always, and
 
 Ctrl-C ends the program and the agent.
 
+To offer it in the OpenSeat Studio, its operator writes a session type definition whose command is `openseat-ade --socket {socket} {workspace}`.
+
 ### Find things again
 
 **Ctrl+Shift+P** (Cmd+Shift+P, or F1) opens a box that finds commands, and everything the agent has shown or given you in this folder, by name. *History* opens it without the commands. This also covers earlier sessions.
@@ -96,7 +98,7 @@ cargo test
 cargo build && node --test tests/browser/*.test.js
 ```
 
-The second skips languages that are not installed. It needs Node.js, Python 3 and [Playwright](https://playwright.dev) with Chromium. The needed Rust version is in `rust-toolchain.toml`.
+The second skips languages that are not installed. It needs Node.js, Python 3, `openssl` and [Playwright](https://playwright.dev) with Chromium. The needed Rust version is in `rust-toolchain.toml`.
 
 ## Licence
 

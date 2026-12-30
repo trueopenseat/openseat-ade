@@ -21,6 +21,8 @@ command = ["python3", "${agent}", "plain"]
 [agent.ask]
 command = ["python3", "${agent}", "ask"]
 intro = ["--intro", "{intro}"]
+[agent.stubborn]
+command = ["sh", "-c", "trap '' HUP TERM; echo STUBBORN; while :; do sleep 1; done"]
 [agent.missing]
 command = ["no-such-agent"]
 `
@@ -63,7 +65,7 @@ async function start({ studio, agent = 'paste', width = 1280, height = 800, touc
     env: { ...process.env, HOME: home, XDG_STATE_HOME: '', XDG_CONFIG_HOME: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
-  const s = { child, home, work }
+  const s = { child, home, work, socket }
   sessions.push(s)
   s.url = await new Promise((done, fail) => {
     child.stdout.on('data', d => done(studio ? '' : String(d).match(/http\S+/)[0]))

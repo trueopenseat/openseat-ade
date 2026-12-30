@@ -3,6 +3,7 @@
 // a key. A small server in the harness stands for the Studio.
 const { test, after } = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
 const { spawnSync } = require('node:child_process')
 const { start, stop } = require('./harness.js')
 
@@ -59,6 +60,16 @@ test('from the Studio', { concurrency: 3 }, async t => {
       const s = await atWork({ studio: true })
       s.child.kill('SIGTERM')
       assert.equal(await Promise.race([s.gone, wait(10000, 'still there')]), 0)
+    }),
+
+    // The next session may listen at the same place already.
+    it('its socket is gone before a stubborn agent is', false, async () => {
+      const s = await start({ studio: true, agent: 'stubborn' })
+      await s.sees('STUBBORN')
+      s.child.kill('SIGTERM')
+      await wait(2000)
+      assert.equal(s.child.exitCode, null)
+      assert.equal(fs.existsSync(s.socket), false)
     }),
 
     it('Ctrl-C still asks', !python && 'no Python', async () => {

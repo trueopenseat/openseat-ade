@@ -258,15 +258,18 @@ fn refused(path: &str) -> String {
 fn a_socket_that_is_there_is_left_alone() {
     let path = place("there");
     std::fs::write(&path, "mine").unwrap();
-    refused(path.to_str().unwrap());
+    let error = refused(path.to_str().unwrap());
+    assert!(error.contains("there is a file already"), "{error}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
     std::fs::remove_file(&path).unwrap();
 }
 
 #[test]
 fn a_socket_that_cannot_be_made_is_named() {
-    refused("/no/such/x.sock");
-    refused(&format!("/tmp/{}", "x".repeat(200)));
+    let error = refused("/no/such/x.sock");
+    assert!(error.contains("its folder does not exist"), "{error}");
+    let error = refused(&format!("/tmp/{}", "x".repeat(200)));
+    assert!(error.contains("too long"), "{error}");
 }
 
 #[test]

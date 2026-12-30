@@ -30,8 +30,8 @@ pub enum Entry {
     /// A port of this machine, which every account and every website that is
     /// open here can reach. So there is a key.
     Port { port: u16, key: String },
-    /// A socket that only the same account can open, behind a server that has
-    /// checked who comes and speaks HTTPS with the browser.
+    /// A socket, closed to other accounts. A server in front of it has checked
+    /// who comes, and speaks HTTPS with the browser.
     Socket,
 }
 

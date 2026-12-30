@@ -12,6 +12,7 @@ mod term;
 mod wire;
 
 use std::fmt::Write;
+use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -138,7 +139,18 @@ impl Drop for SocketFile {
 /// Listens where only the same account can connect. What is there already is
 /// left alone.
 fn listen_on(path: &Path) -> Result<(UnixListener, SocketFile), String> {
-    let text = |e: std::io::Error| format!("{}: {e}", path.display());
+    let text = |e: std::io::Error| {
+        let why = match e.kind() {
+            ErrorKind::AddrInUse => {
+                "there is a file already. If no openseat-ade uses it, delete it.".into()
+            }
+            ErrorKind::NotFound => "its folder does not exist.".into(),
+            // The library finds this one out by itself, without the system.
+            ErrorKind::InvalidInput => "this path is too long for a socket.".into(),
+            _ => e.to_string(),
+        };
+        format!("{}: {why}", path.display())
+    };
     let listener = UnixListener::bind(path).map_err(text)?;
     let file = SocketFile(path.into());
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(text)?;
@@ -183,7 +195,6 @@ async fn serve(options: Options) -> Result<(), String> {
     ] {
         signals.push((kind, signal(kind).map_err(|e| e.to_string())?));
     }
-    // The file goes away when this function ends.
     let (listener, file) = match &options.socket {
         Some(path) => {
             let (listener, file) = listen_on(path)?;
@@ -233,6 +244,9 @@ async fn serve(options: Options) -> Result<(), String> {
         }) => r.map_err(|e| e.to_string()),
         () = leave(&mut signals, &app, options.socket.is_some()) => Ok(()),
     };
+    // Nobody listens any more, and the next session may want the same place
+    // while the agent takes its time.
+    drop(file);
     app.close().await;
     result
 }
