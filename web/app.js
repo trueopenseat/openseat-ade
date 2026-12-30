@@ -561,7 +561,7 @@ function stop() {
 }
 
 function connect() {
-  const mine = socket = new WebSocket(`ws://${location.host}/ws`)
+  const mine = socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
   mine.binaryType = 'arraybuffer'
   mine.onopen = () => {
     mine.send(JSON.stringify({ t: 'key', key }))

@@ -20,6 +20,7 @@ Open the address it prints and choose your agent. Then talk to it as always, and
 | `--agent NAME` | start this agent and do not ask |
 | `--port N` | use this port; otherwise 8495, or a free one |
 | `--config FILE` | use this file instead of `~/.config/openseat-ade/config.toml` |
+| `--socket PATH` | listen on a Unix socket instead of a port. For the OpenSeat Studio, which opens the page on a phone or another computer; there is no key, because the Studio checks who comes in |
 
 Ctrl-C ends the program and the agent.
 
@@ -82,6 +83,7 @@ resume = ["--continue"]                 # how it continues the last conversation
 ## Security
 
 - The program listens on this machine only. The address contains a key; whoever has it controls the agent.
+- With `--socket` there is no key and no port. Only your own account can open the socket, but every program that runs as you can, also an agent without a sandbox. Put nothing in front of it that does not check who comes in.
 - What the agent shows runs in a locked frame: it cannot reach the page or your files, and cannot load or send anything by HTTP or WebSocket. One gap is known: WebRTC, which browsers do not let a page forbid.
 - The question about earlier sessions keeps an honest agent out. An agent that may read your home folder could read the files of the history itself.
 - Code in a console runs as you, outside any sandbox that the agent has of its own. That is why the page asks first.

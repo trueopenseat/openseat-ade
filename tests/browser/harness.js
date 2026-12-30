@@ -1,9 +1,11 @@
 'use strict'
 // Starts the program with the stand-in agent and drives the page.
-const { spawn } = require('node:child_process')
+const { execFileSync, spawn } = require('node:child_process')
 const fs = require('node:fs')
+const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
+const tls = require('node:tls')
 const { chromium } = require('playwright')
 
 const program = process.env.ADE ?? path.join(__dirname, '../../target/debug/openseat-ade')
@@ -26,26 +28,55 @@ command = ["no-such-agent"]
 let browser
 const sessions = []
 
-async function start({ agent = 'paste', width = 1280, height = 800, touch = false, args, home, console = {} } = {}) {
+/** Stands where the OpenSeat Studio does: HTTPS before the socket of the program. */
+async function front(home, socket) {
+  const [key, cert] = ['key.pem', 'cert.pem'].map(f => path.join(home, f))
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+    '-nodes', '-days', '2', '-subj', '/CN=127.0.0.1', '-keyout', key, '-out', cert], { stdio: 'ignore' })
+  const open = new Set()
+  const server = tls.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, browser => {
+    const program = net.connect(socket)
+    open.add(browser)
+    browser.on('close', () => { open.delete(browser); program.destroy() })
+    program.on('close', () => browser.destroy())
+    for (const side of [browser, program]) side.on('error', () => {})
+    browser.pipe(program).pipe(browser)
+  })
+  server.on('tlsClientError', () => {})
+  await new Promise(done => server.listen(0, '127.0.0.1', done))
+  return {
+    url: `https://127.0.0.1:${server.address().port}/`,
+    cut: () => open.forEach(c => c.destroy()),
+    close: () => { server.close(); open.forEach(c => c.destroy()) },
+  }
+}
+
+async function start({ studio, agent = 'paste', width = 1280, height = 800, touch = false, args, home, console = {} } = {}) {
   home ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ade-test-home-'))
   const work = path.join(home, 'work')
   fs.mkdirSync(work, { recursive: true })
   fs.writeFileSync(path.join(home, 'config.toml'), config +
     Object.entries(console).map(([name, command]) => `[console.${name}]\ncommand = ["${command}"]\n`).join(''))
-  const child = spawn(program, args ?? [work, '--agent', agent, '--config', path.join(home, 'config.toml')], {
+  const socket = path.join(home, 'ade.sock')
+  const more = studio ? ['--socket', socket] : []
+  const child = spawn(program, args ?? [work, '--agent', agent, '--config', path.join(home, 'config.toml'), ...more], {
     env: { ...process.env, HOME: home, XDG_STATE_HOME: '', XDG_CONFIG_HOME: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   const s = { child, home, work }
   sessions.push(s)
   s.url = await new Promise((done, fail) => {
-    child.stdout.on('data', d => done(String(d).match(/http\S+/)[0]))
+    child.stdout.on('data', d => done(studio ? '' : String(d).match(/http\S+/)[0]))
     child.on('exit', () => fail(Error('the program ended')))
   })
+  if (studio) {
+    s.front = await front(home, socket)
+    s.url = s.front.url
+  }
   browser ??= chromium.launch()
-  s.context = await (await browser).newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, acceptDownloads: true })
+  s.context = await (await browser).newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, acceptDownloads: true, ignoreHTTPSErrors: !!studio })
   s.outside = []
-  s.context.on('request', r => { if (!/^(http|ws):\/\/127\.0\.0\.1:|^(blob|data|about):/.test(r.url())) s.outside.push(r.url()) })
+  s.context.on('request', r => { if (!/^(http|ws)s?:\/\/127\.0\.0\.1:|^(blob|data|about):/.test(r.url())) s.outside.push(r.url()) })
   s.open = async () => {
     const page = await s.context.newPage()
     page.on('pageerror', e => s.outside.push(`error in the page: ${e}`))
@@ -111,6 +142,7 @@ async function end(s) {
 async function stop() {
   await (await browser)?.close()
   for (const s of sessions) {
+    s.front?.close()
     await end(s)
     fs.rmSync(s.home, { recursive: true, force: true })
   }

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::net::{TcpListener, UnixListener};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 const PORT: u16 = 8495;
 
@@ -181,7 +181,7 @@ async fn serve(options: Options) -> Result<(), String> {
         SignalKind::terminate(),
         SignalKind::hangup(),
     ] {
-        signals.push(signal(kind).map_err(|e| e.to_string())?);
+        signals.push((kind, signal(kind).map_err(|e| e.to_string())?));
     }
     // The file goes away when this function ends.
     let (listener, file) = match &options.socket {
@@ -231,17 +231,18 @@ async fn serve(options: Options) -> Result<(), String> {
             let app = answers.clone();
             async move { app.answer(request, body).await }
         }) => r.map_err(|e| e.to_string()),
-        () = leave(&mut signals, &app) => Ok(()),
+        () = leave(&mut signals, &app, options.socket.is_some()) => Ok(()),
     };
     app.close().await;
     result
 }
 
-/// The first signal ends the program, unless a console is at work.
-async fn leave(signals: &mut [tokio::signal::unix::Signal], app: &app::App) {
-    any(signals).await;
+/// The first signal ends the program, unless a console is at work. On a
+/// socket nobody sits at a terminal, and whoever sends SIGTERM means it.
+async fn leave(signals: &mut [(SignalKind, Signal)], app: &app::App, on_socket: bool) {
+    let came = any(signals).await;
     let busy = app.busy();
-    if !busy.is_empty() {
+    if !busy.is_empty() && !(on_socket && came == SignalKind::terminate()) {
         eprintln!(
             "{} is still at work. Press Ctrl-C again to end it.",
             busy.join(" and ")
@@ -250,13 +251,14 @@ async fn leave(signals: &mut [tokio::signal::unix::Signal], app: &app::App) {
     }
 }
 
-async fn any(signals: &mut [tokio::signal::unix::Signal]) {
+async fn any(signals: &mut [(SignalKind, Signal)]) -> SignalKind {
     std::future::poll_fn(|cx| {
-        if signals.iter_mut().any(|s| s.poll_recv(cx).is_ready()) {
-            std::task::Poll::Ready(())
-        } else {
-            std::task::Poll::Pending
+        for (kind, signal) in signals.iter_mut() {
+            if signal.poll_recv(cx).is_ready() {
+                return std::task::Poll::Ready(*kind);
+            }
         }
+        std::task::Poll::Pending
     })
     .await
 }
