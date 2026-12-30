@@ -8,13 +8,15 @@ def _start():
     folder = os.environ.pop("ADE_CONSOLE")
     before = os.environ.pop("ADE_PROFILE_BEFORE", "")
     # Python processes that are started from here are ordinary ones.
-    for name in ("PYTHONSTARTUP", "PYTHON_BASIC_REPL"):
-        os.environ.pop(name, None)
+    os.environ.pop("PYTHONSTARTUP", None)
     if before:
         os.environ["PYTHONSTARTUP"] = before
 
+    with open(os.path.join(folder, "door")) as f:
+        port, key, word = f.read().split()
+
     def mark(name):
-        sys.__stdout__.write(f"\033]777;ade;{name}\a")
+        sys.__stdout__.write(f"\033]777;ade;{word};{name}\a")
         sys.__stdout__.flush()
 
     # Messages: the wire format of nanomessage, a pair over TCP.
@@ -40,8 +42,6 @@ def _start():
                 connection = None
 
     try:
-        with open(os.path.join(folder, "door")) as f:
-            port, key = f.read().split()
         connection = socket.create_connection(("127.0.0.1", int(port)), 10)
         connection.sendall(b"\0SP\0\0\x10\0\0")
         with connection.makefile("rb", 0) as f:
@@ -239,6 +239,7 @@ def _start():
 
         print(", IPython", ".".join(map(str, version_info[:3])))
 
+        os.environ.pop("PYTHON_BASIC_REPL", None)
         fresh = False
 
         class Marked(Prompts):
@@ -282,9 +283,11 @@ def _start():
     class Prompt:
         # \001 and \002 tell the line editor that the mark takes no room.
         def __init__(self, name, text):
-            self.text = f"\001\033]777;ade;{name}\a\002{text}"
+            self.text = f"\001\033]777;ade;{word};{name}\a\002{text}"
 
         def __str__(self):
+            # Python chooses its line editor by this after the start file.
+            os.environ.pop("PYTHON_BASIC_REPL", None)
             return self.text
 
     def hook(x, plain=sys.displayhook):

@@ -6,7 +6,9 @@ defmodule AdePanel do
 
   # Erlang's line editor stumbles over the control sequences of the other
   # languages, so these are invisible characters.
-  def mark(name), do: IO.write("\u2063\u2063\u2063#{name}\u2063")
+  # The word shows that a mark is not from what some file or log prints.
+  @word System.fetch_env!("ADE_CONSOLE") |> Path.join("door") |> File.read!() |> String.split() |> List.last()
+  def mark(name), do: IO.write("\u2063\u2063\u2063#{@word};#{name}\u2063")
 
   # Messages: the wire format of nanomessage, a pair over TCP. A process of its
   # own holds the connection, because the shell's process may end.
@@ -15,7 +17,7 @@ defmodule AdePanel do
   end
 
   defp connect(folder) do
-    [port, key] = File.read!(Path.join(folder, "door")) |> String.split()
+    [port, key, _] = File.read!(Path.join(folder, "door")) |> String.split()
     parent = self()
 
     pid =

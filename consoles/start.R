@@ -12,7 +12,9 @@ local({
   for (p in getOption("defaultPackages")) suppressWarnings(require(p, character.only = TRUE, quietly = TRUE))
 
   e <- new.env()
-  mark <- function(name) cat(sprintf("\033]777;ade;%s\a", name))
+  door <- readLines(file.path(dir, "door"))
+  mark_of <- function(name) sprintf("\033]777;ade;%s;%s\a", door[3], name)
+  mark <- function(name) cat(mark_of(name))
   short <- function(x) {
     x <- trimws(gsub("[[:space:][:cntrl:]]+", " ", paste(utils::head(deparse(x), 3), collapse = " ")))
     if (nchar(x) > 60) paste0(substr(x, 1, 59), "\u2026") else x
@@ -36,7 +38,6 @@ local({
     invisible()
   }
   tryCatch({
-    door <- readLines(file.path(dir, "door"))
     con <- socketConnection("127.0.0.1", as.integer(door[1]), open = "a+b", blocking = TRUE, timeout = 10)
     writeBin(as.raw(c(0, 0x53, 0x50, 0, 0, 0x10, 0, 0)), con)
     flush(con)
@@ -199,7 +200,7 @@ local({
   attach(e, name = "ade", warn.conflicts = FALSE)
 
   # \001 and \002 tell the line editor that the mark takes no room.
-  options(prompt = paste0("\001\033]777;ade;ready\a\002", getOption("prompt")))
-  options(continue = paste0("\001\033]777;ade;rest\a\002", getOption("continue")))
+  options(prompt = paste0("\001", mark_of("ready"), "\002", getOption("prompt")))
+  options(continue = paste0("\001", mark_of("rest"), "\002", getOption("continue")))
   cat(R.version.string, "in", R.home(), "\n")
 })

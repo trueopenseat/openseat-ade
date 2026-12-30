@@ -3,15 +3,17 @@
 //! A language is an entry here and a start file, which does this:
 //!
 //! - It loads what the person's own start file would.
-//! - It writes marks, `ESC ] 777 ; ade ; NAME BEL` (or `ESC \` for BEL): `ready`
-//!   before each main prompt, `rest` before the prompt for the rest of something
-//!   if its line editor draws only letters, and `start` when the agent's code begins. If its
-//!   line editor draws more than letters, also `code;HEX` with what was typed,
-//!   before it runs, and `more` before the prompt for the rest of something.
-//!   `SOFT` in `console.rs` is another way to write marks.
+//! - It writes marks, `ESC ] 777 ; ade ; WORD ; NAME BEL` (or `ESC \` for BEL).
+//!   WORD is the third line of the file `door`. A mark without it is only text,
+//!   so that no file or log that is printed can speak for the person.
+//!   `ready` stands before each main prompt, `rest` before the prompt for the
+//!   rest of something if its line editor draws only letters, and `start` where
+//!   the agent's code begins. If its line editor draws more than letters, also
+//!   `code;HEX` with what was typed, before it runs, and `more` before the
+//!   prompt for the rest of something. `SOFT` in `console.rs` is another way.
 //! - It offers a short call that runs the file `N.EXT` in the folder of the
 //!   console, as if typed, up to the first error.
-//! - It connects to the port in the file `door`, sends the key from there, and
+//! - It connects to the port in the file `door`, sends the key below it, and
 //!   then messages: a line of JSON, a line end, the content. The `kind` is
 //!   `plot`, `table`, `html`, `text` or `done`.
 
@@ -33,6 +35,8 @@ pub struct Lang {
     pub args: &'static [&'static str],
     /// Variables with the same place.
     pub env: &'static [(&'static str, &'static str)],
+    /// It writes marks in the other way, and says itself what was typed.
+    pub soft: bool,
     /// The keys that interrupt it, with a pause between the parts.
     pub interrupt: &'static [&'static str],
     /// Whether its variables are gone then.
@@ -52,6 +56,7 @@ pub static LANGS: &[Lang] = &[
         call: ".ade({n})",
         args: &["--no-save", "--quiet"],
         env: &[("R_PROFILE_USER", "{start}")],
+        soft: false,
         interrupt: &["\x03"],
         forgets: false,
         replaces: Some("R_PROFILE_USER"),
@@ -67,6 +72,7 @@ pub static LANGS: &[Lang] = &[
         args: &["-q"],
         // From 3.13 on, the newer line editor cannot carry the marks.
         env: &[("PYTHONSTARTUP", "{start}"), ("PYTHON_BASIC_REPL", "1")],
+        soft: false,
         interrupt: &["\x03"],
         forgets: false,
         replaces: Some("PYTHONSTARTUP"),
@@ -81,6 +87,7 @@ pub static LANGS: &[Lang] = &[
         call: "_ade({n})",
         args: &["--banner=no", "-i", "-L", "{start}"],
         env: &[],
+        soft: false,
         interrupt: &["\x03"],
         forgets: false,
         replaces: None,
@@ -95,6 +102,7 @@ pub static LANGS: &[Lang] = &[
         call: "AdePanel.run({n})",
         args: &["--dot-iex", "{start}"],
         env: &[],
+        soft: true,
         // Ctrl-C is a menu there. Ctrl-G, then interrupt and connect again.
         interrupt: &["\x07", "i\r", "c\r"],
         forgets: true,

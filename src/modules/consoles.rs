@@ -282,7 +282,7 @@ impl Consoles {
             .setup
             .command
             .with_file_name(format!("{}-{start}", lang.name));
-        let mut console = Console::new(dir, size);
+        let mut console = Console::new(dir, size, &crate::random_hex(8), lang.soft);
         match self.launch(s, lang, &console, start) {
             Ok(term) => console.term = Some(term),
             Err(why) => {
@@ -321,7 +321,11 @@ impl Consoles {
             .mode(0o700)
             .create(dir)
             .map_err(text)?;
-        private(&dir.join("door"), format!("{port}\n{key}\n").as_bytes()).map_err(text)?;
+        private(
+            &dir.join("door"),
+            format!("{port}\n{key}\n{}\n", console.word()).as_bytes(),
+        )
+        .map_err(text)?;
         private(&dir.join(lang.start.0), lang.start.1.as_bytes()).map_err(text)?;
         let _ = private(&dir.join("size"), s.plot_size().as_bytes());
 

@@ -9,7 +9,7 @@ delete!(ENV, "ADE_PROFILE_BEFORE")
 const door = readlines(joinpath(folder, "door"))
 const guard = ReentrantLock()
 
-mark(name) = (write(stdout, "\e]777;ade;", name, "\a"); flush(stdout))
+mark(name) = (write(stdout, "\e]777;ade;", door[3], ";", name, "\a"); flush(stdout))
 
 # Messages: the wire format of nanomessage, a pair over TCP.
 frame(io, body) = (write(io, hton(UInt64(length(body))), body); flush(io))

@@ -74,7 +74,8 @@ impl Module {
 pub trait Running: Send + Sync {
     /// A page has connected and knows nothing yet: send it everything. This
     /// can come without `detach` for the page before.
-    /// What the module tells while this has not begun is kept back.
+    /// What the module tells before this is sent after it, but is dropped if
+    /// this tells anything: then this must send all that still matters.
     fn attach(&self) {}
 
     fn detach(&self) {}

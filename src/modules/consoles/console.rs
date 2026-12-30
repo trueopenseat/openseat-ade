@@ -11,12 +11,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const MARK: &[u8] = b"\x1b]777;ade;";
 /// Another way to write a mark, for line editors that stumble over the first:
-/// U+2063, which is invisible, three times before the name and once after it.
-/// There, no name means `ready`.
+/// U+2063, which is invisible, three times before the word and the name and
+/// once after them. In a prompt both would take room; nothing means `ready`.
 const SOFT: &[u8] = "\u{2063}\u{2063}\u{2063}".as_bytes();
 const SOFT_END: &[u8] = "\u{2063}".as_bytes();
+/// Moves the cursor down, in the log only.
+const DOWN: &[u8] = b"\x1b[B";
 /// The longest name of a mark; typed code is in some.
 const MARK_MOST: usize = 1 << 17;
 /// Output that is kept for the agent.
@@ -64,6 +65,12 @@ pub struct Console {
     pub start: u32,
     /// The last plot: its page in the console and its entry in the history.
     pub plot: Option<(u64, u64)>,
+    /// How its marks begin. The word in it is not known to what a file or a
+    /// log prints, so that cannot speak for the person.
+    begins: String,
+    word: String,
+    /// It writes marks in the other way.
+    soft: bool,
     held: Vec<u8>,
     log: Vec<u8>,
     /// What was cut from the front of the log.
@@ -99,7 +106,7 @@ pub struct Console {
 pub type Keys = &'static [&'static str];
 
 impl Console {
-    pub fn new(dir: PathBuf, size: (u16, u16)) -> Self {
+    pub fn new(dir: PathBuf, size: (u16, u16), word: &str, soft: bool) -> Self {
         Console {
             term: None,
             dir,
@@ -111,6 +118,9 @@ impl Console {
             size,
             start: 0,
             plot: None,
+            begins: format!("\x1b]777;ade;{word};"),
+            word: format!("{word};"),
+            soft,
             held: vec![],
             log: vec![],
             cut: 0,
@@ -123,7 +133,7 @@ impl Console {
             ahead: 0,
             open: None,
             outputs: 0,
-            says: false,
+            says: soft,
             theirs: vec![],
             lost: false,
         }
@@ -145,6 +155,11 @@ impl Console {
         ahead
     }
 
+    /// What its start file puts into each mark.
+    pub fn word(&self) -> &str {
+        self.word.trim_end_matches(';')
+    }
+
     fn end(&self) -> usize {
         self.cut + self.log.len()
     }
@@ -153,16 +168,22 @@ impl Console {
     pub fn output(&mut self, data: &[u8]) -> Vec<u8> {
         self.held.extend_from_slice(data);
         let mut shown = vec![];
-        let starts = |held: &[u8]| held.starts_with(MARK) || held.starts_with(SOFT);
+        let begins = self.begins.clone().into_bytes();
+        let begins: &[&[u8]] = match self.soft {
+            true => &[&begins, SOFT],
+            false => &[&begins],
+        };
         loop {
             let held = &self.held;
-            let Some(at) = (0..held.len()).find(|n| starts(&held[*n..])) else {
+            let Some(at) =
+                (0..held.len()).find(|n| begins.iter().any(|b| held[*n..].starts_with(b)))
+            else {
                 // The start of a mark may stand at the end.
                 let part = |n: &usize| {
                     let rest = &held[*n..];
-                    MARK.starts_with(rest) || SOFT.starts_with(rest)
+                    begins.iter().any(|b| b.starts_with(rest))
                 };
-                let from = held.len().saturating_sub(MARK.len());
+                let from = held.len().saturating_sub(begins[0].len());
                 let keep = (from..held.len()).find(part).unwrap_or(held.len());
                 let rest = self.held.split_off(keep);
                 self.pass(&mut shown);
@@ -172,7 +193,7 @@ impl Console {
             let soft = held[at..].starts_with(SOFT);
             let (after, ends): (usize, &[&[u8]]) = match soft {
                 true => (at + SOFT.len(), &[SOFT_END]),
-                false => (at + MARK.len(), &[b"\x07", b"\x1b\\"]),
+                false => (at + begins[0].len(), &[b"\x07", b"\x1b\\"]),
             };
             let body = &held[after..];
             let end = (0..body.len().min(MARK_MOST)).find_map(|n| {
@@ -190,10 +211,18 @@ impl Console {
                 }
                 continue;
             };
-            let mut name = body[..length].to_vec();
-            if name.is_empty() && soft {
-                name = b"ready".to_vec();
-            }
+            let name = match &body[..length] {
+                [] if soft => Some(&b"ready"[..]),
+                name if soft => name.strip_prefix(self.word.as_bytes()),
+                name => Some(name),
+            };
+            let Some(name) = name.map(<[u8]>::to_vec) else {
+                // Not from its start file.
+                let rest = self.held.split_off(after);
+                self.pass(&mut shown);
+                self.held = rest;
+                continue;
+            };
             let rest = self.held.split_off(after + length + end);
             self.held.truncate(at);
             self.pass(&mut shown);
@@ -208,8 +237,12 @@ impl Console {
     /// Lets the held text go to the terminal and the log.
     fn pass(&mut self, shown: &mut Vec<u8>) {
         shown.extend_from_slice(&self.held);
-        self.find_line(self.end());
-        self.log.append(&mut self.held);
+        for part in std::mem::take(&mut self.held).split_inclusive(|b| *b == b'\n') {
+            self.log.extend_from_slice(part);
+            if part.ends_with(b"\n") && !self.says {
+                self.line_end();
+            }
+        }
         // In larger steps, because it moves everything.
         if self.log.len() > KEEP + (KEEP >> 2) {
             let over = self.log.len() - KEEP;
@@ -218,25 +251,33 @@ impl Console {
         }
     }
 
-    /// A line end after a prompt: the console has taken a line. `from` is the
-    /// place of the held text.
-    fn find_line(&mut self, from: usize) {
-        if self.says {
+    /// A line end after a prompt: the console has taken a line, or its line
+    /// editor goes to a lower row of the same one.
+    fn line_end(&mut self) {
+        let Some(line) = self.line else {
+            return;
+        };
+        let from = line.saturating_sub(self.cut);
+        let mut drawn = draw(&self.log[from..self.log.len() - 1], self.size.1.into());
+        // Before Enter, the lower rows can be empty because it clears them.
+        let sent = self.ahead > 0 || self.waits();
+        let mut lower = drawn.rows.iter().skip(drawn.row + 1);
+        if lower.any(|r| !sent || r.iter().any(|c| *c != ' ')) {
+            self.log.pop();
+            self.log.extend_from_slice(DOWN);
             return;
         }
-        for n in 0..self.held.len() {
-            if self.held[n] == b'\n'
-                && let Some(line) = self.line
-            {
-                let next = from + n + 1;
-                self.line = (!self.waits()).then_some(next);
-                if self.take_line() {
-                    self.theirs.push((line, next));
-                    self.line = None;
-                    self.open = None;
-                    self.mode = Mode::Busy;
-                }
-            }
+        self.line = (!self.waits()).then_some(self.end());
+        if self.take_line() {
+            // In place of all that the line editor has drawn.
+            drawn.end();
+            self.log.truncate(from);
+            self.log.extend(drawn.out.into_bytes());
+            self.seen = self.seen.min(line);
+            self.theirs.push((line, self.end()));
+            self.line = None;
+            self.open = None;
+            self.mode = Mode::Busy;
         }
     }
 
@@ -272,6 +313,15 @@ impl Console {
             // The prompt for the rest of an expression.
             (b"ready", _) if std::mem::take(&mut self.more) => self.mode = Mode::Busy,
             (b"ready", _) => {
+                if self.waits() && self.line.is_none() {
+                    // It took the call, and the code has not begun: it failed.
+                    if let Some(run) = &mut self.run {
+                        run.from = Some(self.seen.min(end));
+                        run.to = Some(end);
+                        run.how = Some("error".into());
+                    }
+                    self.late = &[];
+                }
                 // An empty prompt that is drawn again stands for the old one.
                 let old = self.prompt.saturating_sub(self.cut).min(self.log.len());
                 let empty = self.mode == Mode::Ready || self.open.is_some();
@@ -368,7 +418,8 @@ impl Console {
 
     /// Interrupts what it does, or the agent's code as soon as that begins.
     pub fn interrupt(&mut self, keys: Keys) {
-        let waits = self.waits() && self.mode == Mode::Busy;
+        // A second one does not wait: perhaps the code never begins.
+        let waits = self.waits() && self.mode == Mode::Busy && self.late.is_empty();
         // The start file corrects this if the code ends in another way.
         if let Some(run) = self.run.as_mut().filter(|r| !r.finished()) {
             run.how = Some("stopped".into());
@@ -376,6 +427,7 @@ impl Console {
         if waits {
             self.late = keys;
         } else {
+            self.late = &[];
             self.press(keys);
         }
     }
@@ -481,48 +533,94 @@ fn unhex(text: &[u8]) -> Option<Vec<u8>> {
 /// The text that a terminal of this width shows, without colours, and with
 /// corrections of the line editor carried out.
 fn plain(data: &[u8], width: usize) -> String {
+    let mut drawn = draw(data, width);
+    drawn.out.extend(drawn.rows.concat());
+    drawn.out
+}
+
+/// What a terminal shows: the lines that have ended, and the last one, which
+/// can fill several rows.
+struct Drawn {
+    out: String,
+    rows: Vec<Vec<char>>,
+    row: usize,
+    column: usize,
+}
+
+impl Drawn {
+    fn end(&mut self) {
+        self.out.extend(self.rows.concat());
+        self.out.truncate(self.out.trim_end_matches(' ').len());
+        self.out.push('\n');
+        self.rows = vec![vec![]];
+        (self.row, self.column) = (0, 0);
+    }
+
+    fn down(&mut self) {
+        self.row += 1;
+        if self.row == self.rows.len() {
+            self.rows.push(vec![]);
+        }
+    }
+
+    /// A control sequence that ends with this letter.
+    fn control(&mut self, number: &str, end: char, width: usize) {
+        let n = number.parse::<usize>().unwrap_or(0);
+        let rows = self.rows.len();
+        let row = &mut self.rows[self.row];
+        let at = self.column.min(row.len());
+        // After the last letter of a row, the cursor still stands on it.
+        let column = self.column.min(width.saturating_sub(1));
+        match end {
+            'K' if n == 0 => row.truncate(at),
+            'J' if n == 0 => {
+                row.truncate(at);
+                self.rows.truncate(self.row + 1);
+            }
+            'J' if n > 1 => {
+                self.rows = vec![vec![]];
+                self.row = 0;
+            }
+            'H' if number.is_empty() => (self.row, self.column) = (0, 0),
+            'A' => self.row = self.row.saturating_sub(n.max(1)),
+            'B' if self.row + 1 < rows => self.row += 1,
+            'C' => self.column = (column + n.clamp(1, width)).min(width - 1),
+            'D' => self.column = column.saturating_sub(n.max(1)),
+            '@' => {
+                row.splice(at..at, std::iter::repeat_n(' ', n.clamp(1, width)));
+                row.truncate(width);
+            }
+            'P' => {
+                row.drain(at..(at + n.clamp(1, width)).min(row.len()));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn draw(data: &[u8], width: usize) -> Drawn {
     let text = String::from_utf8_lossy(data);
-    let mut out = String::new();
-    let mut line: Vec<char> = vec![];
-    // The line on the screen may be a later part of a long line.
-    let (mut base, mut column) = (0usize, 0usize);
+    let mut d = Drawn {
+        out: String::new(),
+        rows: vec![vec![]],
+        row: 0,
+        column: 0,
+    };
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\n' => {
-                out.extend(line.drain(..));
-                out.truncate(out.trim_end_matches(' ').len());
-                out.push('\n');
-                (base, column) = (0, 0);
-            }
-            '\r' => column = 0,
-            '\x08' => column = column.saturating_sub(1),
+            '\n' => d.end(),
+            '\r' => d.column = 0,
+            '\x08' => d.control("", 'D', width),
             '\x1b' => match chars.next() {
                 Some('[') => {
                     let mut number = String::new();
-                    let mut end = ' ';
                     for c in chars.by_ref() {
                         if ('@'..='~').contains(&c) {
-                            end = c;
+                            d.control(&number, c, width);
                             break;
                         }
                         number.push(c);
-                    }
-                    let n = number.parse::<usize>().unwrap_or(0);
-                    match end {
-                        'K' | 'J' if n == 0 => line.truncate(base + column),
-                        'C' => column += n.clamp(1, width),
-                        'D' => column = column.saturating_sub(n.max(1)),
-                        '@' => {
-                            let at = (base + column).min(line.len());
-                            line.splice(at..at, std::iter::repeat_n(' ', n.max(1).min(width)));
-                        }
-                        'P' => {
-                            let from = (base + column).min(line.len());
-                            let to = (from + n.max(1)).min(line.len());
-                            line.drain(from..to);
-                        }
-                        _ => {}
                     }
                 }
                 Some(']') => {
@@ -536,21 +634,20 @@ fn plain(data: &[u8], width: usize) -> String {
             },
             c if c.is_control() && c != '\t' => {}
             c => {
-                if column >= width {
-                    base += width;
-                    column = 0;
+                if d.column >= width {
+                    d.down();
+                    d.column = 0;
                 }
-                let at = base + column;
-                if line.len() <= at {
-                    line.resize(at + 1, ' ');
+                let row = &mut d.rows[d.row];
+                if row.len() <= d.column {
+                    row.resize(d.column + 1, ' ');
                 }
-                line[at] = c;
-                column += 1;
+                row[d.column] = c;
+                d.column += 1;
             }
         }
     }
-    out.extend(line);
-    out
+    d
 }
 
 /// What the start file of a console sends.
@@ -627,7 +724,7 @@ mod tests {
     use super::*;
 
     fn console() -> Console {
-        Console::new("/".into(), (24, 80))
+        Console::new("/".into(), (24, 80), "w", false)
     }
 
     impl Console {
@@ -651,7 +748,7 @@ mod tests {
             });
             let mut c = console();
             c.term = Some(term.unwrap());
-            c.output(b"\x1b]777;ade;ready\x07> ");
+            c.output(b"\x1b]777;ade;w;ready\x07> ");
             let mut all = String::new();
             // The terminal shows it as ^C, also where the signal is ignored.
             while !all.contains("^C") {
@@ -668,7 +765,7 @@ mod tests {
                     }
                 }
                 if all.contains("got call") {
-                    c.output(b"\x1b]777;ade;start\x07");
+                    c.output(b"\x1b]777;ade;w;start\x07");
                 }
             }
             assert!(all.contains("got call"), "{all}");
@@ -679,11 +776,11 @@ mod tests {
 
     #[test]
     fn a_line_that_was_typed_ahead_keeps_it_busy() {
-        let ready = b"\x1b]777;ade;ready\x07> ";
+        let ready = b"\x1b]777;ade;w;ready\x07> ";
         let mut c = console();
         c.output(ready);
         c.start_run(1, "call");
-        c.output(b"call\r\n\x1b]777;ade;start\x07");
+        c.output(b"call\r\n\x1b]777;ade;w;start\x07");
         c.typed("a\rb\r");
         c.output(b"a\r\nb\r\n");
         for line in ["a", "b"] {
@@ -707,9 +804,9 @@ mod tests {
     #[test]
     fn a_line_that_is_drawn_again_is_one() {
         let mut c = console();
-        c.output(b"\x1b]777;ade;ready\x07> ");
+        c.output(b"\x1b]777;ade;w;ready\x07> ");
         c.typed("f()\r");
-        c.output(b"f(\r\x1b]777;ade;ready\x07> f()\r\n");
+        c.output(b"f(\r\x1b]777;ade;w;ready\x07> f()\r\n");
         assert_eq!(c.mode, Mode::Busy);
         assert_eq!(c.news(), [(true, "> f()".into())]);
     }
@@ -717,29 +814,39 @@ mod tests {
     #[test]
     fn a_call_that_is_being_drawn_is_not_free() {
         let mut c = console();
-        c.output(b"\x1b]777;ade;ready\x07> ");
+        c.output(b"\x1b]777;ade;w;ready\x07> ");
         c.start_run(1, "f()");
         for part in ["f", "f(", "f()"] {
-            c.output(format!("\x1b[2D\x1b]777;ade;ready\x07> {part}").as_bytes());
+            c.output(format!("\x1b[2D\x1b]777;ade;w;ready\x07> {part}").as_bytes());
             assert_eq!(c.mode, Mode::Busy);
         }
-        // It could not be called.
-        c.output(b"\n\rno f\r\n\x1b]777;ade;ready\x07> ");
+        // It could not be called, so nothing is left that could begin.
+        c.interrupt(&["\x03"]);
+        c.output(b"\n\rno f\r\n\x1b]777;ade;w;ready\x07> ");
         assert_eq!(c.mode, Mode::Ready);
+        let run = c.run.as_ref().unwrap();
+        assert_eq!((run.finished(), run.how.as_deref()), (true, Some("error")));
+        assert!(c.late.is_empty());
+        assert!(c.result().ends_with("f()\nno f"));
+        // Later code of the person is theirs again.
+        c.typed("1\r");
+        assert!(!c.waits());
+        c.output(b"1\r\n");
+        assert_eq!(c.news(), [(true, "> 1".into())]);
     }
 
     #[test]
     fn nor_where_the_console_says_what_was_typed() {
-        let ready = b"\x1b]777;ade;ready\x07> ";
+        let ready = b"\x1b]777;ade;w;ready\x07> ";
         let mut c = console();
         c.output(ready);
         c.typed("1\r");
-        c.output(b"1\r\n\x1b]777;ade;code;31\x07");
+        c.output(b"1\r\n\x1b]777;ade;w;code;31\x07");
         c.output(ready);
         c.start_run(1, "f()");
         c.output(ready);
         assert_eq!(c.mode, Mode::Busy);
-        c.output(b"f()\r\n\x1b]777;ade;code;662829\x07no f\r\n");
+        c.output(b"f()\r\n\x1b]777;ade;w;code;662829\x07no f\r\n");
         c.output(ready);
         assert_eq!(c.mode, Mode::Ready);
         assert_eq!(c.news()[0], (true, "> 1".into()));
@@ -748,11 +855,11 @@ mod tests {
     #[test]
     fn a_line_that_a_program_took_does_not() {
         let mut c = console();
-        c.output(b"\x1b]777;ade;ready\x07> ");
+        c.output(b"\x1b]777;ade;w;ready\x07> ");
         c.typed("ask()\r");
         c.output(b"ask()\r\n? ");
         c.typed("me\r");
-        c.output(b"me\r\nhello me\r\n\x1b]777;ade;ready\x07> ");
+        c.output(b"me\r\nhello me\r\n\x1b]777;ade;w;ready\x07> ");
         assert_eq!(c.mode, Mode::Busy);
         let open = c.open.unwrap();
         assert!(c.settle(open));
@@ -764,8 +871,100 @@ mod tests {
     }
 
     #[test]
+    fn output_cannot_make_marks() {
+        let hostile = [
+            "\x1b]777;ade;code;796573\x07",
+            "\x1b]777;ade;x;code;796573\x07",
+            "\u{2063}\u{2063}\u{2063}code;796573\u{2063}",
+            "\u{2063}\u{2063}\u{2063}w;code;796573\u{2063}",
+            "\x1b]777;ade;ready\x07",
+            "\u{2063}\u{2063}\u{2063}\u{2063}",
+        ];
+        for text in hostile {
+            let mut c = console();
+            c.output(b"\x1b]777;ade;w;ready\x07> ");
+            c.typed("print(file)\r");
+            c.output(format!("print(file)\r\nbefore\r\n{text}after\r\n").as_bytes());
+            assert_eq!(c.mode, Mode::Busy, "{text:?}");
+            let news = c.news();
+            assert_eq!(news[0], (true, "> print(file)".into()));
+            assert!(!news[1].0 && news[1].1.starts_with("before\n"), "{news:?}");
+            assert_eq!(news.len(), 2);
+        }
+        // Where the other form is used, a name needs the word too.
+        let mut c = Console::new("/".into(), (24, 80), "w", true);
+        c.output("\u{2063}\u{2063}\u{2063}\u{2063}> ".as_bytes());
+        c.typed("f\r");
+        c.output(format!("f\r\n{}", hostile[2]).as_bytes());
+        assert!(c.news().iter().all(|p| !p.0));
+    }
+
+    /// What Python's line editor really sends in 20 columns.
+    #[test]
+    fn a_line_that_is_wider_than_the_console_is_one() {
+        let right = |n: usize| "\x1b[C".repeat(n);
+        let long = "a = \"0123456789a \rbcdefghijkl\"";
+        let whole = "a = \"0123456789abcdefghijkl\"";
+        let lines = [
+            (format!("{long}\r\n"), whole.to_string()),
+            // All at once, and just as wide as the console.
+            (
+                format!("a = \"0123456789\" \r\x1b[A{}\x1b[K\"\r\n", right(19)),
+                "a = \"0123456789\"".into(),
+            ),
+            // Enter in the first row, after a letter was put in there.
+            (
+                format!(
+                    "{long}\x1b[A\r{}Z = \"0123456789a\x1b[1@b\x1b[A{}\r\n\r\r\n",
+                    right(5),
+                    right(4)
+                ),
+                "aZ = \"0123456789abcdefghijkl\"".into(),
+            ),
+            // The screen was cleared.
+            (
+                format!("{long}\x1b[H\x1b[2J\x1b]777;ade;w;ready\x07>>> {whole}\r\n"),
+                whole.into(),
+            ),
+        ];
+        for (drawn, whole) in lines {
+            let mut c = Console::new("/".into(), (24, 20), "w", false);
+            c.output(b"\x1b]777;ade;w;ready\x07>>> ");
+            c.typed("a line\r");
+            c.output(drawn.as_bytes());
+            assert_eq!(c.mode, Mode::Busy);
+            // It stays what it is if the console gets another width.
+            c.size.1 = 33;
+            c.output(b"out\r\n");
+            let news = [(true, format!(">>> {whole}")), (false, "out".into())];
+            assert_eq!(c.news(), news, "{drawn:?}");
+        }
+        // Taken back into the first row, over a row that is empty then.
+        let mut c = Console::new("/".into(), (24, 20), "w", false);
+        c.output(b"\x1b]777;ade;w;ready\x07>>> ");
+        c.typed("a line");
+        let back = format!("\x08\x1b[K\r\x1b[K\x1b[A{}\x1b[K", right(19));
+        let drawn = format!("a = \"0123456789a \rb{back}\r\n\r\x1b[K\x1b[A{}", right(19));
+        c.output(drawn.as_bytes());
+        c.typed("\r");
+        c.output(b"\"\r\n");
+        assert_eq!(c.news(), [(true, ">>> a = \"0123456789\"".into())]);
+    }
+
+    #[tokio::test]
+    async fn a_second_interruption_does_not_wait() {
+        let mut c = console();
+        c.output(b"\x1b]777;ade;w;ready\x07> ");
+        c.start_run(1, "f()");
+        c.interrupt(&["\x03"]);
+        assert_eq!(c.late.len(), 1);
+        c.interrupt(&["\x03"]);
+        assert!(c.late.is_empty());
+    }
+
+    #[test]
     fn marks_never_show_wherever_they_are_split() {
-        let data = b"a\x1b]777;ade;ready\x1b\\> \x1b]0;title\x07b\x1b[1mc";
+        let data = b"a\x1b]777;ade;w;ready\x1b\\> \x1b]0;title\x07b\x1b[1mc";
         for size in 1..data.len() {
             let mut c = console();
             let shown: Vec<u8> = data.chunks(size).flat_map(|d| c.output(d)).collect();
@@ -778,7 +977,7 @@ mod tests {
     fn the_soft_mark_works_as_well() {
         let data = "a\r\n\u{2063}\u{2063}\u{2063}\u{2063}iex> ".as_bytes();
         for size in 1..data.len() {
-            let mut c = console();
+            let mut c = Console::new("/".into(), (24, 80), "w", true);
             let shown: Vec<u8> = data.chunks(size).flat_map(|d| c.output(d)).collect();
             assert_eq!(shown, b"a\r\niex> ", "in steps of {size}");
             assert_eq!((c.mode, c.all_news().as_str()), (Mode::Ready, "a"));
@@ -788,11 +987,11 @@ mod tests {
     #[test]
     fn a_run_ends_with_the_prompt_after_its_end() {
         let mut c = console();
-        c.output(b"\x1b]777;ade;ready\x07> ");
+        c.output(b"\x1b]777;ade;w;ready\x07> ");
         c.start_run(1, ".ade(1)");
-        c.output(b".ade(1)\r\n\x1b]777;ade;start\x07> log(-1)\r\n[1] NaN\r\n");
+        c.output(b".ade(1)\r\n\x1b]777;ade;w;start\x07> log(-1)\r\n[1] NaN\r\n");
         assert!(!c.run.as_ref().unwrap().finished());
-        c.output(b"Warning message:\r\nNaNs produced\r\n\x1b]777;ade;ready\x07> ");
+        c.output(b"Warning message:\r\nNaNs produced\r\n\x1b]777;ade;w;ready\x07> ");
         assert!(c.run.as_ref().unwrap().finished());
         assert_eq!(
             c.result(),
@@ -800,22 +999,22 @@ mod tests {
         );
         assert_eq!(c.all_news(), "");
         c.typed("x <- 1\r");
-        c.output(b"x <- 1\r\n\x1b]777;ade;ready\x07> ");
+        c.output(b"x <- 1\r\n\x1b]777;ade;w;ready\x07> ");
         assert_eq!(c.all_news(), "> x <- 1");
     }
 
     #[test]
     fn a_drawn_again_prompt_is_not_free_while_the_person_types() {
         let mut c = console();
-        c.output(b"\x1b]777;ade;ready\x07> ");
+        c.output(b"\x1b]777;ade;w;ready\x07> ");
         c.typed("mea");
-        c.output(b"mea\r\x1b]777;ade;ready\x07> mea");
+        c.output(b"mea\r\x1b]777;ade;w;ready\x07> mea");
         assert!(c.typing);
         c.typed("n(1)\r");
         assert_eq!((c.typing, c.mode), (false, Mode::Busy));
         // Typed ahead, before the console is ready again.
         c.typed("y");
-        c.output(b"\r\n\x1b]777;ade;ready\x07> y");
+        c.output(b"\r\n\x1b]777;ade;w;ready\x07> y");
         assert_eq!((c.typing, c.mode), (true, Mode::Ready));
         c.typed("\x03");
         assert!(!c.typing);
@@ -824,15 +1023,15 @@ mod tests {
     #[test]
     fn typed_code_stands_for_what_the_editor_drew() {
         let mut c = console();
-        c.output(b"\x1b]777;ade;ready\x07In [1]: ");
+        c.output(b"\x1b]777;ade;w;ready\x07In [1]: ");
         c.typed("\x1b[3;9R");
         assert!(!c.typing);
         c.typed("1+1\r");
         // The prompt is drawn once more after Enter.
-        c.output(b"\x1b[2D\x1b[J\x1b]777;ade;ready\x07In [1]: 1+1\r\n");
-        c.output(b"\x1b]777;ade;code;312b31\x07");
+        c.output(b"\x1b[2D\x1b[J\x1b]777;ade;w;ready\x07In [1]: 1+1\r\n");
+        c.output(b"\x1b]777;ade;w;code;312b31\x07");
         assert_eq!(c.mode, Mode::Busy);
-        c.output(b"Out[1]: 2\r\n\x1b]777;ade;ready\x07In [2]: ");
+        c.output(b"Out[1]: 2\r\n\x1b]777;ade;w;ready\x07In [2]: ");
         let news = [(true, "> 1+1".into()), (false, "Out[1]: 2".into())];
         assert_eq!(c.news(), news);
     }
