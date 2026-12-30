@@ -154,6 +154,17 @@ async function start({ under = [], studio, agent = 'paste', width = 1280, height
       child.stdin.end()
     })
   }
+  /** Waits for a line of the console. */
+  s.shows = async (name, line) => {
+    // `waitForFunction` would take the promise of a function for a yes.
+    const there = () => s.page.evaluate(async ([name, line]) => {
+      if (document.readyState !== 'complete') return false
+      const { consoles } = await import('/consoles.js')
+      const b = consoles.get(name)?.terminal.buffer.active
+      return !!b && [...Array(b.length)].some((_, y) => b.getLine(y).translateToString(true).trimEnd() === line)
+    }, [name, line])
+    while (!await there()) await s.page.waitForTimeout(50)
+  }
   s.item = () => s.page.frameLocator('#frame')
   return s
 }

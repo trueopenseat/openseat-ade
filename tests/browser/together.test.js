@@ -171,18 +171,9 @@ test('together', { concurrency: 3 }, async t => {
       await again()
       await s.page.locator('#wish', { hasText: 'run code in consoles' }).waitFor()
       await s.page.locator('#allow').click()
-      const shows = async line => {
-        const there = () => s.page.evaluate(async line => {
-          if (document.readyState !== 'complete') return false
-          const { consoles } = await import('/consoles.js')
-          const b = consoles.get('py')?.terminal.buffer.active
-          return !!b && [...Array(b.length)].some((_, y) => b.getLine(y).translateToString(true) === line)
-        }, line)
-        while (!await there()) await s.page.waitForTimeout(50)
-      }
-      await shows('begun')
+      await s.shows('py', 'begun')
       await again()
-      await shows('begun')
+      await s.shows('py', 'begun')
       await mode(s, 'busy')
       // It ends while nobody watches.
       await s.page.close()
@@ -191,7 +182,7 @@ test('together', { concurrency: 3 }, async t => {
       assert.equal(code, 0)
       assert.match(out, /^begun\n[^]*^done$/m)
       s.page = await s.open()
-      await shows('done')
+      await s.shows('py', 'done')
       await mode(s, 'free')
       assert.equal(await s.page.locator('#question').isVisible(), false)
     }),
