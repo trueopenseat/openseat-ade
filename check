@@ -1,0 +1,50 @@
+#!/bin/bash
+# Runs every check. The whole output of the tests goes to target/check.
+#
+#   ./check            format, clippy, build, the tests in Rust and in the browser
+#   ./check browser    only those in the browser, with the program that ADE names
+set -euo pipefail
+cd "$(dirname "$0")"
+logs=target/check
+rm -rf $logs
+mkdir -p $logs
+trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+
+# Runs a test in the background: test_in LOG COMMAND...
+tests=()
+test_in() {
+  local log=$logs/$1
+  shift
+  "$@" >"$log" 2>&1 &
+  tests+=($!)
+}
+
+case "${*:-all}" in
+  browser) ;;
+  all)
+    unset ADE
+    echo 'format, clippy, build'
+    cargo fmt --check
+    cargo clippy -q --all-targets --locked -- -D warnings
+    cargo build -q --locked
+    test_in cargo.log cargo test --locked
+    ;;
+  *) echo 'check: only "browser" is possible here' >&2; exit 2 ;;
+esac
+
+echo tests
+for file in tests/browser/*.test.js; do
+  # Each of them starts a browser.
+  while [ "$(jobs -rp | wc -l)" -ge 4 ]; do sleep 0.2; done
+  test_in "$(basename "$file" .js).log" timeout 240 node --test --test-reporter=spec "$file"
+done
+
+red=0
+for test in "${tests[@]}"; do wait "$test" || red=1; done
+grep -HE '^ *﹣|\.\.\. ignored' $logs/*.log | sed "s|^$logs/|skipped in |" || true
+if [ $red = 1 ]; then
+  grep -HE '✖|panicked at|FAILED|^error|^openseat-ade: ' $logs/*.log | sort -u | head -40 >&2 || true
+  echo "check: tests fail, the whole output is in $logs" >&2
+  exit 1
+fi
+echo 'all checks pass'
