@@ -560,6 +560,9 @@ pub struct Message {
     /// Only for plots, if they are no PNG.
     #[serde(default)]
     pub mime: String,
+    /// Only for a page: names and lengths of the data that stands behind it.
+    #[serde(default)]
+    pub data: Vec<(String, usize)>,
 }
 
 /// Waits for the console, checks its key, and passes its messages on. The

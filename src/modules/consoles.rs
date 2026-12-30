@@ -33,6 +33,7 @@ pub static MODULE: Module = Module {
 ",
     notes: "Consoles start in the project folder. Variables stay. Plots, pages and widgets appear in the panel by
 themselves, tables with View(x) in R and view(x) in Python and Elixir.
+Python hands over arrays without a file: view(page, \"name\", data={\"x\": array}), where page is HTML text.
 ",
     ask,
     hears: &["console", "input", "resize", "screen"],
@@ -413,18 +414,15 @@ impl Consoles {
             _ => return,
         };
         let title = one_line(&message.name);
-        let part = Part {
-            name: title.clone(),
-            kind,
-            mime: mime.into(),
-            len: body.len(),
+        let Some(parts) = parts(&title, kind, mime, message.data, body.len()) else {
+            return;
         };
         // More on the same page of plots takes the place of what was there.
         let before = console
             .plot
             .filter(|p| kind == Kind::Image && p.0 == message.page);
         let mut core = self.core.state();
-        let id = core.items.add(&title, false, vec![part], body);
+        let id = core.items.add(&title, false, parts, body);
         if let Some((_, old)) = before {
             core.items.remove(old);
         }
@@ -750,6 +748,27 @@ fn told(parts: &[(bool, String)], most: usize) -> String {
     parts.iter().map(tell).collect::<Vec<_>>().join("\n")
 }
 
+/// What a console has sent, with the data behind it. None if the lengths do
+/// not fit.
+fn parts(
+    title: &str,
+    kind: Kind,
+    mime: &str,
+    data: Vec<(String, usize)>,
+    len: usize,
+) -> Option<Vec<Part>> {
+    let part = |name: String, kind, mime: &str, len| Part {
+        name,
+        kind,
+        mime: mime.into(),
+        len,
+    };
+    let first = data.iter().try_fold(len, |left, d| left.checked_sub(d.1))?;
+    let mut parts = vec![part(title.into(), kind, mime, first)];
+    parts.extend(data.into_iter().map(|d| part(d.0, Kind::Data, "", d.1)));
+    Some(parts)
+}
+
 fn middle(text: &str, most: usize) -> String {
     let count = text.chars().count();
     if count <= most {
@@ -767,5 +786,21 @@ mod tests {
     #[test]
     fn the_help_names_every_language() {
         assert!(MODULE.help.contains(&format!("LANG: {}\n", known())));
+    }
+
+    #[test]
+    fn data_follows_the_page_only_if_the_lengths_fit() {
+        let split = |data: &[(&str, usize)], len| {
+            let data = data.iter().map(|(n, l)| (n.to_string(), *l)).collect();
+            let parts = parts("p", Kind::Html, "", data, len)?;
+            Some(parts.iter().map(|p| (p.kind, p.len)).collect::<Vec<_>>())
+        };
+        assert_eq!(split(&[], 5), Some(vec![(Kind::Html, 5)]));
+        assert_eq!(
+            split(&[("a", 2), ("b", 3)], 9),
+            Some(vec![(Kind::Html, 4), (Kind::Data, 2), (Kind::Data, 3)])
+        );
+        assert_eq!(split(&[("a", 6)], 5), None);
+        assert_eq!(split(&[("a", usize::MAX), ("b", 2)], 5), None);
     }
 }

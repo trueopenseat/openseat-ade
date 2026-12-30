@@ -29,6 +29,9 @@ def _start():
         if isinstance(body, str):
             body = body.encode("utf-8", "replace")
         head = json.dumps({"kind": kind, "name": str(name), **more}).encode()
+        # The program closes the connection at more.
+        if len(head) + 1 + len(body) > 64 << 20:
+            raise ValueError("it is larger than 64 MB")
         with lock:
             try:
                 if connection:
@@ -151,11 +154,21 @@ def _start():
         except Exception as e:
             print(f"This could not be shown in the panel: {e}")
 
-    def view(x, name=None):
-        """Show a table, a figure or anything else in the panel."""
+    def view(x, name=None, data=None):
+        """Show a table, a figure or anything else in the panel.
+
+        If x is the text of an HTML page, data can be a dict of arrays. The page
+        gets the bytes of each with: await ade.data("NAME")
+        """
         if name is None:
             line = traceback.extract_stack(limit=2)[0].line or ""
             name = variable(x) or line or None
+        if data is not None:
+            if not isinstance(x, str):
+                raise TypeError("only a page takes data, as HTML text")
+            data = {str(k): memoryview(v).tobytes() for k, v in data.items()}
+            body = b"".join([x.encode("utf-8", "replace"), *data.values()])
+            return send("html", short(name or "page"), body, data=[(k, len(v)) for k, v in data.items()])
         rich(x, name, True)
 
     # The agent's code, as if typed: each statement in turn, up to the first error.
