@@ -41,7 +41,10 @@ fn wrong_use_is_named() {
 fn ade_has_help_and_says_when_nobody_answers() {
     let help = run(&["client", "/tmp/no-such-ade", "help"]);
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("ade show FILE"));
+    assert_eq!(
+        String::from_utf8_lossy(&help.stdout),
+        include_str!("help.txt")
+    );
     assert_eq!(
         run(&["client", "/tmp/no-such-ade", "look"]).status.code(),
         Some(3)

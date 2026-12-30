@@ -1027,6 +1027,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_page_that_connects_gets_everything_in_order() {
+        let app = app();
+        let (request, body) = text("a");
+        app.answer(request, body).await;
+        app.answer(
+            Request {
+                v: 1,
+                what: What::Give { name: "b".into() },
+            },
+            b"hi".to_vec(),
+        )
+        .await;
+        let asked = tokio::spawn({
+            let app = app.clone();
+            let what = What::List {
+                words: String::new(),
+                all: true,
+            };
+            async move { app.answer(Request { v: 1, what }, vec![]).await }
+        });
+        while app.state().consent[0].waiting.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let (to, mut from) = mpsc::channel(PAGE_QUEUE);
+        app.attach(to, Arc::default());
+        let mut heads = vec![];
+        while let Ok(m) = from.try_recv() {
+            let (head, _) = crate::wire::unpack(&m).unwrap();
+            let head: serde_json::Value = serde_json::from_slice(head).unwrap();
+            heads.push(head["t"].as_str().unwrap().to_string());
+        }
+        assert_eq!(heads, ["session", "files", "output", "item", "ask"]);
+        asked.abort();
+    }
+
+    #[tokio::test]
     async fn parts_must_fit() {
         let (request, _) = text("a");
         assert_eq!(app().answer(request, b"too long".to_vec()).await.exit, 1);

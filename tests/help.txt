@@ -1,0 +1,22 @@
+ade: talk to the user through the panel beside this chat.
+
+  ade show FILE          show a file: .md .html .pdf .svg .png .jpg .csv .mmd (Mermaid) .diff, or text
+  ade show --diff [ARG]  show "git diff ARG"
+  ade look [--all]       what the user sees now: screen, visible text, what they selected
+  ade run LANG CODE      run code in the console that the user sees and types in too.
+                         "-" instead of CODE reads it from standard input. LANG: r, py, jl, ex
+  ade run LANG           what happened there since you last looked, also what the user typed
+  ade run LANG --all     the whole output of your last code, if it was cut
+  ade run LANG --stop    interrupt it
+  ade give FILE          give the user a file to download
+  ade list [WORDS]       what you showed and gave in this session, by name
+  ade open NAME          show one of these again
+  ade read NAME          print its text, as it was
+
+A .md file can mix parts: ```mermaid and ```diff blocks are drawn, ![](file.pdf) embeds a file.
+.html may use its own scripts but cannot load anything. Put everything into the file.
+Consoles start in the project folder. Variables stay. Plots, pages and widgets appear in the panel by
+themselves, tables with View(x) in R and view(x) in Python and Elixir.
+Each new item replaces the last; the user can go back and find old ones by name.
+list, open and read take --all for earlier sessions in this folder. The user is asked first.
+Use the panel for what is faster to see than to read, and fit it to the user's screen.
