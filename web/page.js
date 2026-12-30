@@ -96,24 +96,28 @@ export function cover(title, text, ...buttons) {
 // Questions of the program: what the agent wants and may only do after a yes
 
 let asked = []
+let answered = [] // one can be on its way again while the person answers it
 
 function ask() {
   $('question').hidden = !asked.length
   $('wish').textContent = asked[0]?.text ?? ''
 }
 const answer = allow => () => {
-  send({ t: 'answer', what: asked.shift().what, allow })
+  const { what } = asked.shift()
+  answered.push(what)
+  send({ t: 'answer', what, allow })
   ask()
 }
 $('allow').onclick = answer(true)
 $('deny').onclick = answer(false)
 on('session', () => {
   asked = []
+  answered = []
   ask()
 })
 on('ask', ({ what, text }) => {
   // Nobody can allow what is not said.
-  if (text && !asked.some(a => a.what === what)) asked.push({ what, text })
+  if (text && !answered.includes(what) && !asked.some(a => a.what === what)) asked.push({ what, text })
   ask()
 })
 

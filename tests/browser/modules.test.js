@@ -77,6 +77,12 @@ test('modules in the page', { concurrency: 2 }, async t => {
       await s.page.getByText('Let the agent do this?').waitFor()
       await s.page.locator('#deny').click()
       assert.equal(await s.page.locator('#question').isVisible(), false)
+      // The same question was on its way while the person answered it.
+      s.tell({ t: 'ask', what: 'stand', text: 'Let the agent do this?' })
+      s.tell({ t: 'ask', what: 'other', text: 'And this?' })
+      await s.page.getByText('And this?').waitFor()
+      await s.page.locator('#deny').click()
+      assert.equal(await s.page.locator('#question').isVisible(), false)
       assert.deepEqual(s.outside, [])
     }),
 
