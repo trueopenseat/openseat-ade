@@ -278,8 +278,27 @@ test('all', parallel, async t => {
 
       // Deleted is deleted, also on the disk.
       await s.page.click('#past')
-      await s.page.getByLabel('Delete old plan.md').click()
-      await s.page.locator('.entry', { hasText: 'old plan' }).waitFor({ state: 'detached' })
+      const cross = s.page.getByLabel('Delete old plan.md')
+      const sure = s.page.getByLabel('Delete? old plan.md')
+      const plan = s.page.locator('.entry', { hasText: 'old plan' })
+      // One slip is not enough, and a double click is one slip.
+      await cross.dblclick()
+      await sure.waitFor()
+      assert.equal(await sure.innerText(), 'Delete?')
+      // The question ends when the person does something else.
+      await s.page.locator('#find').fill('plan')
+      await cross.waitFor()
+      // By keyboard too, also when the list comes anew in between.
+      await cross.focus()
+      // Held down, it is still one press.
+      for (let i = 0; i < 3; i++) await s.page.keyboard.down('Enter')
+      await s.page.keyboard.up('Enter')
+      await s.page.evaluate(async () => (await import('/finder.js')).listAll())
+      await sure.waitFor()
+      assert.equal(await plan.count(), 1)
+      await s.page.keyboard.press('Enter')
+      await plan.waitFor({ state: 'detached' })
+      await s.page.locator('#find').fill('') // else Escape only empties it
       await s.page.keyboard.press('Escape')
       assert.equal((await s.agent("ade read --all 'old plan.md'")).code, 1)
     }),

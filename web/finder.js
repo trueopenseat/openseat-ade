@@ -5,9 +5,11 @@ import { currentItem, onFrame } from '/panel.js'
 
 let past = []
 let withCommands = false
+let sure = null // the entry that is deleted when its button is pressed once more
 
 export function find(commands) {
   withCommands = commands
+  sure = null
   $('find').placeholder = commands ? 'Type a command, or the name of something shown' : 'Find by name'
   $('find').value = ''
   listAll()
@@ -63,8 +65,18 @@ export function listAll() {
   for (const e of past) {
     if (!fits(e.title)) continue
     const { day, time } = when(e.id)
-    const forget = button('✕', () => { send({ t: 'forget', id: e.id }); $('find').focus() })
-    forget.setAttribute('aria-label', `Delete ${e.title}`)
+    const asks = sure === e.id
+    const forget = button(asks ? 'Delete?' : '✕', click => {
+      // A double click is one slip of the finger.
+      if (click.detail > 1) return
+      sure = asks ? null : e.id
+      if (!asks) return listAll()
+      send({ t: 'forget', id: e.id })
+      $('find').focus()
+    })
+    forget.className = asks ? 'sure' : ''
+    forget.dataset.key = `delete ${e.id}`
+    forget.setAttribute('aria-label', `Delete${asks ? '?' : ''} ${e.title}`)
     const row = add(e.id, e.own ? 'This session' : day, e.title, (e.give ? 'File, ' : '') + time, () => {
       send({ t: e.give ? 'get' : 'go', id: e.id })
       if (!e.give) tab('panel')
@@ -76,15 +88,20 @@ export function listAll() {
   }
   $('list').replaceChildren(...nodes)
   $('list').querySelector('.entry')?.classList.add('first')
-  if (place) ([...$('list').querySelectorAll('.name')].find(n => n.dataset.key === place) ?? $('find')).focus()
+  if (place) ([...$('list').querySelectorAll('button')].find(n => n.dataset.key === place) ?? $('find')).focus()
 }
-$('find').oninput = listAll
+$('find').oninput = () => {
+  sure = null
+  listAll()
+}
 $('finder').onkeydown = e => {
   const names = [...$('list').querySelectorAll('.name')]
   if (e.key === 'Enter' && e.target === $('find')) {
     e.preventDefault()
     names[0]?.click()
   }
+  // A key that is held down says no second time yes.
+  if (e.key === 'Enter' && e.repeat) e.preventDefault()
   const by = { ArrowDown: 1, ArrowUp: -1 }[e.key]
   if (!by) return
   e.preventDefault()

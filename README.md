@@ -66,7 +66,7 @@ Ctrl-C ends the program and the agent.
 
 The agent sees only what it showed in the current session. For older things it has to ask, and the page asks you.
 
-The history is on your disk, in `~/.local/state/openseat-ade/history`: at most 500 entries or 500 MB for each folder, then the oldest go. Pages with data have 200 MB of that. ✕ deletes an entry.
+The history is on your disk, in `~/.local/state/openseat-ade/history`: at most 500 entries or 500 MB for each folder, then the oldest go. Pages with data have 200 MB of that. ✕ deletes an entry when you press it twice.
 
 ### Consoles
 
