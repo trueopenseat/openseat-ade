@@ -1,10 +1,10 @@
 #talk { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; overflow-wrap: anywhere }
 #talk > * { margin: 0 0 12px }
-#talk pre { margin: 4px 0 8px; padding: 7px 9px; background: #f0f3f7; border-radius: 6px; font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap }
+#talk pre { margin: 4px 0 8px; padding: 7px 9px; background: var(--raised); border-radius: 6px; font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap }
 #talk code { font: 13px/1.4 ui-monospace, monospace }
 #talk small { color: var(--soft) }
 .user { white-space: pre-wrap }
-#talk > .user { background: #e8f0fb; border-radius: 8px; padding: 8px 11px }
+#talk > .user { background: var(--raised); border-radius: 8px; padding: 8px 11px }
 .text > :first-child { margin-top: 0 }
 .text > :last-child { margin-bottom: 0 }
 .text a { color: var(--act) }
@@ -15,17 +15,20 @@
 .plan { list-style: none; padding: 8px 11px; border: 1px solid var(--line); border-radius: 8px }
 #talk summary { cursor: pointer; padding: 5px 0 }
 .tool summary small { margin-left: 8px }
-.tool.failed summary small { color: #a4260f }
-.question.open { padding: 10px 14px; background: #fff6dc; border: 1px solid #ecd999; border-radius: 8px }
+#talk .tool.failed summary small { color: var(--bad) }
+.question.open { padding: 10px 14px; background: var(--ask); border: 1px solid var(--line); border-radius: 8px }
 .question.open > :is(b, small, q) { display: block }
-.question.open pre { background: #fff }
+#talk .question.open pre { background: var(--ground) }
 .options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px }
-.options button { min-height: 44px; overflow-wrap: anywhere }
-.gone { color: #a4260f }
-.new { color: #1a6b2f }
+.options button { min-height: 44px; white-space: normal; overflow-wrap: anywhere }
+.gone { color: var(--bad) }
+.new { color: var(--good) }
+#working button { flex: none }
 #working { display: flex; gap: 10px; align-items: center; padding: 6px 14px 0; color: var(--soft) }
-#chat.talks #keys { display: none }
 @media (max-width: 760px) {
+  /* No terminal, so no keys and no place for them. */
+  #chat.talks { bottom: 0 }
+  #main[data-tab=chat]:has(.talks) #keys { display: none }
   .talks :is(button, summary) { min-height: 44px }
   #talk summary { padding: 11px 0 }
 }

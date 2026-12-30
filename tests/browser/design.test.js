@@ -3,6 +3,7 @@
 const { test, after } = require('node:test')
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
+const path = require('node:path')
 const { start, end, stop } = require('./harness.js')
 
 after(stop)
@@ -14,6 +15,10 @@ const python = (() => {
   } catch { return false }
 })()
 const phone = { width: 390, height: 844, touch: true }
+const talks = {
+  agent: 'talks',
+  config: `[agent.talks]\ncommand = ["python3", "${path.join(__dirname, 'acp.py')}"]\nchat = "acp"\n`,
+}
 const MIXED = '# Two changes\n\nThe **limit** is in `net.rs`, see [there](#x).\n\n| Case | After |\n|---|---|\n| lost | 250 ms |\n\n' +
   '```\nplain\n```\n\n```diff\n@@ -1,3 +1,3 @@\n fn retry() {\n-  wait(100);\n+  wait(250);\n }\n```\n\n![](gone.png)\n'
 
@@ -43,6 +48,25 @@ function hardToSee() {
     }
   }
   return found
+}
+
+/** Runs in a page: what a finger can hardly hit, or what is cut off. */
+function hardToHit([width, least]) {
+  const found = [document.documentElement.scrollWidth > width && 'the page scrolls sideways']
+  for (const b of document.querySelectorAll('button, input, textarea:not(.xterm textarea)')) {
+    if (!b.checkVisibility({ visibilityProperty: true })) continue
+    const r = b.getBoundingClientRect()
+    const name = b.id || b.textContent
+    if (r.height < 44 || r.width < least) found.push(`${name} is ${r.width}x${r.height}`)
+    if (!b.closest('#files, #names') && (r.left < 0 || r.right > width)) found.push(`${name} is cut off`)
+    if (b.tagName !== 'BUTTON' || b.matches('.name, :has(.spoken)')) continue // cut off on purpose
+    const text = document.createRange()
+    text.selectNodeContents(b)
+    const { paddingLeft, paddingRight } = getComputedStyle(b)
+    const room = b.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight)
+    if (text.getBoundingClientRect().width > room + 1) found.push(`${name} is too narrow for its text`)
+  }
+  return found.filter(Boolean)
 }
 
 test('design', { concurrency: 3 }, async t => {
@@ -94,6 +118,38 @@ test('design', { concurrency: 3 }, async t => {
       await asked
     }),
 
+    it('a conversation can be seen, and has the whole screen', async () => {
+      const s = await start({ ...phone, ...talks })
+      const seen = async () => {
+        for (const colorScheme of ['light', 'dark']) {
+          await s.page.emulateMedia({ colorScheme })
+          assert.deepEqual(await s.page.evaluate(hardToSee), [], colorScheme)
+        }
+      }
+      await s.page.getByText('Do you trust').waitFor()
+      await seen()
+      await s.page.getByRole('button', { name: 'Yes, start' }).tap()
+      const ready = () => s.page.locator('#send:enabled').waitFor()
+      await ready()
+      await s.say('`code` [there](https://127.0.0.1/)')
+      await s.page.locator('#talk .text code').waitFor()
+      await ready()
+      await s.say('!false')
+      await s.page.getByRole('button', { name: 'Reject' }).tap()
+      await s.page.locator('#talk .tool.failed').waitFor()
+      await ready()
+      await s.say('edit')
+      await s.page.locator('.question.open .new').waitFor()
+      await s.page.getByRole('button', { name: 'Show the question' }).waitFor()
+      await seen()
+      assert.deepEqual(await s.page.evaluate(hardToHit, [phone.width, 40]), [])
+      // No keys, so no empty place for them.
+      const say = await s.page.locator('#say').boundingBox()
+      const tabs = await s.page.locator('#tabs').boundingBox()
+      assert.equal(say.y + say.height, tabs.y)
+      assert.equal(await s.page.locator('#keys').isVisible(), false)
+    }),
+
     it('line numbers stand beside the code', async () => {
       const s = await start()
       await s.sees('>')
@@ -112,19 +168,7 @@ test('design', { concurrency: 3 }, async t => {
       s.file('all.md', MIXED)
       await s.agent('ade show all.md && ade give all.md')
       const fits = async where => {
-        const wrong = await s.page.evaluate(([width, least]) => {
-          const found = [document.documentElement.scrollWidth > width && 'the page scrolls sideways']
-          for (const b of document.querySelectorAll('button, input, textarea:not(.xterm textarea)')) {
-            if (!b.checkVisibility({ visibilityProperty: true })) continue
-            const r = b.getBoundingClientRect()
-            const name = b.id || b.textContent
-            if (r.height < 44 || r.width < least) found.push(`${name} is ${r.width}x${r.height}`)
-            if (!b.closest('#files, #names') && (r.left < 0 || r.right > width)) found.push(`${name} is cut off`)
-            if (b.scrollWidth > b.clientWidth && b.tagName === 'BUTTON') found.push(`${name} is too narrow for its text`)
-          }
-          return found.filter(Boolean)
-        }, [width, width < 390 ? 32 : 40])
-        assert.deepEqual(wrong, [], where)
+        assert.deepEqual(await s.page.evaluate(hardToHit, [width, width < 390 ? 32 : 40]), [], where)
       }
       await fits('chat')
       // Without its word, the dot alone tells that there is a connection.
