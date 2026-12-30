@@ -152,13 +152,11 @@ talk.onscroll = () => { atEnd = talk.scrollHeight - talk.scrollTop - talk.client
 new ResizeObserver(follow).observe(talk)
 
 const goOn = button('Continue the last conversation', () => send({ t: 'start', resume: true }))
-goOn.hidden = true
-talk.append(goOn)
 
 on('chat', (head, body) => {
   if (head.anew) {
     entries = new Map()
-    talk.replaceChildren(goOn)
+    talk.replaceChildren()
     atEnd = true
   }
   for (const [n, { node }] of entries) {
@@ -174,7 +172,8 @@ on('chat', (head, body) => {
     else talk.append(node)
     entries.set(data.n, { data, node })
   }
-  goOn.hidden = !head.last
+  if (head.last) talk.append(goOn)
+  else goOn.remove()
   state = { stage: head.stage, since: performance.now() - head.seconds * 1000 }
   bar()
   follow()
