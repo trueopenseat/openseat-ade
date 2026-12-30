@@ -389,7 +389,9 @@ test('a chat', { concurrency: 4 }, async t => {
       const child = +fs.readFileSync(path.join(s.home, 'child'), 'utf8')
       assert.ok(exists(child))
       await end(s)
-      assert.equal(exists(child), false)
+      // It was killed; the system may need a moment for it. If it stays, the
+      // limit of the test ends this.
+      while (exists(child)) await new Promise(done => setTimeout(done, 20))
     }),
 
     it('troubles are told', async chat => {
