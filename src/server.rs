@@ -12,7 +12,7 @@ use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc};
 
 const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
@@ -57,7 +57,7 @@ pub fn router(door: Arc<Door>) -> Router {
     };
     let script = "text/javascript; charset=utf-8";
     let style = "text/css; charset=utf-8";
-    Router::new()
+    let mut router = Router::new()
         .route("/", get(page))
         .route("/app.js", file(script, include_str!("../web/app.js")))
         .route("/app.css", file(style, include_str!("../web/app.css")))
@@ -70,7 +70,11 @@ pub fn router(door: Arc<Door>) -> Router {
             file(style, include_str!("../web/vendor/xterm.css")),
         )
         .route("/frame", get(frame))
-        .route("/ws", get(connect))
+        .route("/ws", get(connect));
+    if let Entry::Socket = door.entry {
+        router = router.route("/busy", get(busy));
+    }
+    router
         .layer(from_fn_with_state(door.clone(), guard))
         .with_state(door)
 }
@@ -109,6 +113,17 @@ fn html(policy: &'static str, body: impl IntoResponse) -> Response {
 
 async fn page() -> Response {
     html(PAGE_POLICY, include_str!("../web/index.html"))
+}
+
+/// Tells the OpenSeat Studio whether to leave the session running. It reads
+/// the form in which Jupyter lists its kernels.
+async fn busy(State(door): State<Arc<Door>>) -> impl IntoResponse {
+    let list = if door.app.at_work(Instant::now()) {
+        r#"[{"execution_state":"busy"}]"#
+    } else {
+        "[]"
+    };
+    ([(header::CONTENT_TYPE, "application/json")], list)
 }
 
 /// One page that holds all drawing parts, because it may load nothing.

@@ -287,3 +287,16 @@ fn on_a_socket_the_origin_fits_the_host() {
         assert!(answer.contains(status), "{host} {origin}: {answer}");
     }
 }
+
+#[test]
+fn only_the_socket_tells_whether_it_is_busy() {
+    let ade = start_socket("busy");
+    let answer = ade.get("/busy", "Connection: close\r\nHost: s.example\r\n");
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.contains("content-type: application/json\r\n"));
+    assert!(answer.ends_with("\r\n\r\n[]"), "{answer}");
+
+    let ade = start();
+    let headers = format!("Connection: close\r\nHost: {}\r\n", ade.address);
+    assert!(get(&ade.address, "/busy", &headers).starts_with("HTTP/1.1 404"));
+}

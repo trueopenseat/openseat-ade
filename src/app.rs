@@ -14,13 +14,15 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 /// How many messages may wait for a slow page before it is dropped. It then
 /// connects again and gets everything anew.
 pub const PAGE_QUEUE: usize = 512;
 const VISIBLE: usize = 4000;
+/// How long an agent that prints nothing still counts as working.
+const QUIET: Duration = Duration::from_secs(60);
 
 const INTRO: &str = "The user watches a panel beside this conversation. The command `ade` shows \
 things there. Run `ade help` once before you start. If `ade` is not found, use {path}.";
@@ -151,6 +153,8 @@ struct State {
     term: Option<Term>,
     runs: u64,
     running: bool,
+    /// When the agent last printed something.
+    printed: Option<Instant>,
     started: bool,
     exit: Option<i32>,
     trouble: Option<String>,
@@ -200,6 +204,7 @@ impl App {
                 term: None,
                 runs: 0,
                 running: false,
+                printed: None,
                 started: false,
                 exit: None,
                 trouble: None,
@@ -505,6 +510,7 @@ impl App {
         }
         match event {
             Event::Output(data) => {
+                s.printed = Some(Instant::now());
                 if let Some(term) = &mut s.term {
                     term.keep(&data);
                 }
@@ -516,6 +522,17 @@ impl App {
                 self.tell_session(&s);
             }
         }
+    }
+
+    /// Whether a console or the agent works. An agent that works shows it: it
+    /// draws its progress.
+    pub fn at_work(&self, now: Instant) -> bool {
+        let prints = {
+            let s = self.state();
+            let lately = |at| now.saturating_duration_since(at) < QUIET;
+            s.running && s.printed.is_some_and(lately)
+        };
+        prints || !self.busy().is_empty()
     }
 
     /// Ends the agent and waits for it.
@@ -976,6 +993,18 @@ mod tests {
             problems: vec![],
         };
         (Request { v: 1, what }, b"hi".to_vec())
+    }
+
+    #[tokio::test]
+    async fn an_agent_is_at_work_while_it_prints() {
+        let app = app();
+        assert!(!app.at_work(Instant::now()));
+        app.state().running = true;
+        app.agent_event(0, Event::Output(b"x".to_vec()));
+        assert!(app.at_work(Instant::now()));
+        assert!(!app.at_work(Instant::now() + Duration::from_secs(61)));
+        app.agent_event(0, Event::Ended(Some(0)));
+        assert!(!app.at_work(Instant::now()));
     }
 
     #[tokio::test]
