@@ -154,6 +154,42 @@ fn ask(mut stream: impl Read + Write, path: &str, headers: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A message as a page sends it. The mask is zero, so the text stays as it is.
+fn text(message: &str) -> Vec<u8> {
+    let length = u8::try_from(message.len()).unwrap();
+    assert!(length < 126);
+    [&[0x81, 0x80 | length, 0, 0, 0, 0], message.as_bytes()].concat()
+}
+
+/// Opens a WebSocket and sends this. Gives what comes until `enough` says so,
+/// or until the program hangs up, and whether it did.
+fn talk(
+    mut stream: impl Read + Write,
+    headers: &str,
+    messages: &[&str],
+    enough: impl Fn(&str) -> bool,
+) -> (String, bool) {
+    write!(stream, "GET /ws HTTP/1.1\r\n{headers}{UPGRADE}\r\n").unwrap();
+    for message in messages {
+        stream.write_all(&text(message)).unwrap();
+    }
+    let mut out = vec![];
+    let mut buffer = [0; 4096];
+    loop {
+        let seen = String::from_utf8_lossy(&out).into_owned();
+        if enough(&seen) {
+            return (seen, false);
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) => return (seen, true),
+            Ok(n) => out.extend(&buffer[..n]),
+            // What was not read by the other side ends it in this way.
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return (seen, true),
+            Err(e) => panic!("{e}: {seen}"),
+        }
+    }
+}
+
 const UPGRADE: &str = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
     Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
 
@@ -180,6 +216,90 @@ fn foreign_names_and_pages_are_refused() {
     };
     assert!(upgrade("https://evil.example").contains(" 403 "));
     assert!(upgrade(&format!("http://{}", ade.address)).contains(" 101 "));
+}
+
+#[test]
+fn near_names_are_refused_too() {
+    let ade = start();
+    let port = ade.address.split_once(':').unwrap().1;
+    for host in [
+        String::new(),
+        format!("Host: localhost:{port}\r\n"),
+        "Host: 127.0.0.1\r\n".into(),
+        "Host: 127.0.0.1:1\r\n".into(),
+    ] {
+        let answer = get(&ade.address, "/", &format!("Connection: close\r\n{host}"));
+        assert!(answer.starts_with("HTTP/1.1 403"), "{host}: {answer}");
+    }
+    for origin in [
+        String::new(),
+        "Origin: null\r\n".into(),
+        format!("Origin: https://{}\r\n", ade.address),
+        format!("Origin: http://localhost:{port}\r\n"),
+        "Origin: http://127.0.0.1:1\r\n".into(),
+    ] {
+        let headers = format!("Host: {}\r\n{origin}{UPGRADE}", ade.address);
+        let answer = get(&ade.address, "/ws", &headers);
+        assert!(answer.starts_with("HTTP/1.1 403"), "{origin}: {answer}");
+    }
+}
+
+/// The agent starts when a page has told its size.
+const SIZE: &str = r#"{"t":"resize","rows":24,"cols":80}"#;
+const PATIENCE: Option<Duration> = Some(Duration::from_secs(30));
+
+#[test]
+fn nothing_is_heard_before_the_key() {
+    let ade = start();
+    let headers = format!("Host: {0}\r\nOrigin: http://{0}\r\n", ade.address);
+    let open = || {
+        let stream = TcpStream::connect(&ade.address).unwrap();
+        stream.set_read_timeout(PATIENCE).unwrap();
+        stream
+    };
+    let key = |key: &str| format!("{{\"t\":\"key\",\"key\":\"{key}\"}}");
+    let input = |word: &str| format!("{{\"t\":\"input\",\"d\":\"{word}\\r\"}}");
+    let started = |seen: &str| seen.contains("\"running\"");
+    talk(open(), &headers, &[&key(&ade.key), SIZE], started);
+    let wrong = "0".repeat(ade.key.len());
+    for first in [
+        vec![input("early")],
+        vec![key(&wrong), input("early")],
+        vec![key(""), input("early")],
+        // Silence: it ends after five seconds.
+        vec![],
+    ] {
+        let begun = std::time::Instant::now();
+        let first: Vec<&str> = first.iter().map(String::as_str).collect();
+        let (seen, closed) = talk(open(), &headers, &first, |_| false);
+        assert!(closed && !seen.contains("session"), "{first:?}: {seen}");
+        assert_eq!(first.is_empty(), begun.elapsed().as_secs() >= 4);
+    }
+    // The agent says again what it hears. It has heard only this.
+    let (seen, _) = talk(open(), &headers, &[&key(&ade.key), &input("late")], |s| {
+        s.contains("late")
+    });
+    assert!(!seen.contains("early"), "{seen}");
+}
+
+#[test]
+fn a_socket_takes_any_key_but_wants_one() {
+    let ade = start_socket("key");
+    let headers = "Host: s.example\r\nOrigin: https://s.example\r\n";
+    let open = || {
+        let stream = UnixStream::connect(&ade.path).unwrap();
+        stream.set_read_timeout(PATIENCE).unwrap();
+        stream
+    };
+    let key = r#"{"t":"key","key":"whatever"}"#;
+    let started = |seen: &str| seen.contains("\"running\"");
+    talk(open(), headers, &[key, SIZE], started);
+    let input = r#"{"t":"input","d":"early\r"}"#;
+    let (seen, closed) = talk(open(), headers, &[input], |_| false);
+    assert!(closed && !seen.contains("session"), "{seen}");
+    let input = r#"{"t":"input","d":"late\r"}"#;
+    let (seen, _) = talk(open(), headers, &[key, input], |s| s.contains("late"));
+    assert!(!seen.contains("early"), "{seen}");
 }
 
 #[test]
