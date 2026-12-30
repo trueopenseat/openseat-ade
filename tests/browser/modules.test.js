@@ -80,6 +80,20 @@ test('modules in the page', { concurrency: 2 }, async t => {
       assert.deepEqual(s.outside, [])
     }),
 
+    it('scripts that come late miss nothing of the frame', async () => {
+      const s = await start()
+      await s.sees('>')
+      await s.context.route('**/panel.js', async route => {
+        await new Promise(done => setTimeout(done, 1500))
+        await route.continue()
+      })
+      await s.page.reload()
+      await s.sees('>')
+      s.file('a.md', '# In time')
+      assert.match((await s.agent('ade show a.md')).out, /^Shown\.$/m)
+      await s.item().getByText('In time').waitFor()
+    }),
+
     it('a script that fails stops only itself', async () => {
       const s = await start()
       await s.sees('>')

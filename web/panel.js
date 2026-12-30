@@ -66,6 +66,9 @@ onFrame('state', m => {
   send({ ...m, t: 'state' })
 })
 
+// Only now, because the frame says once that it is ready.
+$('frame').src = '/frame'
+
 on('report', () => toFrame({ t: 'report' }))
 on('item', (head, body) => {
   const again = item?.head.id === head.id
