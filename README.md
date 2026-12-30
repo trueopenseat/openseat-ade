@@ -21,7 +21,12 @@ install -Dm755 openseat-ade/openseat-ade ~/.local/bin/openseat-ade
 
 The same lines update it, also while a session runs. The checksum finds a damaged download, not a forged release. If the shell does not find `openseat-ade`, sign in again or add `~/.local/bin` to your `PATH`. To remove it, delete that file, and if you want also `~/.config/openseat-ade` and `~/.local/state/openseat-ade`.
 
-If `curl` answers 404, there is no release yet. Build it with [Rust](https://rustup.rs) instead: `cargo build --release` makes `target/release/openseat-ade`.
+If `curl` answers 404, there is no release yet. Build it with [Rust](https://rustup.rs) instead:
+
+```
+git clone https://github.com/trueopenseat/openseat-ade && cd openseat-ade &&
+cargo build --release && install -Dm755 target/release/openseat-ade ~/.local/bin/openseat-ade
+```
 
 ### For everybody on a machine, and in the OpenSeat Studio
 

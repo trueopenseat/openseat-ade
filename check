@@ -8,25 +8,44 @@ cd "$(dirname "$0")"
 logs=target/check
 rm -rf $logs
 mkdir -p $logs
-trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
-
-# Runs a test in the background: test_in LOG COMMAND...
+export TMPDIR=$(mktemp -d)
 tests=()
+
+# Ends what an interrupted run has started. A program with a console at work
+# waits for a second signal, so ask until all are gone.
+finish() {
+  trap '' INT TERM HUP
+  local signal=TERM left
+  for i in {1..50}; do
+    [ "$i" = 50 ] && signal=KILL
+    left=0
+    for test in "${tests[@]}"; do kill -$signal -- "-$test" 2>/dev/null && left=1; done
+    [ $left = 1 ] || break
+    sleep 0.2
+  done
+  rm -rf "$TMPDIR"
+}
+trap finish EXIT
+
+# Runs a test in the background, with a process group of its own:
+# test_in LOG COMMAND...
 test_in() {
   local log=$logs/$1
   shift
-  "$@" >"$log" 2>&1 &
+  set -m
+  "$@" >"$log" 2>&1 </dev/null &
   tests+=($!)
+  set +m
 }
 
 case "${*:-all}" in
   browser) ;;
   all)
-    unset ADE
     echo 'format, clippy, build'
     cargo fmt --check
     cargo clippy -q --all-targets --locked -- -D warnings
     cargo build -q --locked
+    export ADE=$(realpath -m "${CARGO_TARGET_DIR:-target}/debug/openseat-ade")
     test_in cargo.log cargo test --locked
     ;;
   *) echo 'check: only "browser" is possible here' >&2; exit 2 ;;

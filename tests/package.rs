@@ -243,3 +243,66 @@ fn a_wrong_tag_stops() {
     let error = package(&place, &format!("v{VERSION}"));
     assert!(error.contains("building"), "{error}");
 }
+
+/// `./check` in a folder of its own, with one test file in the browser and
+/// `node` as what runs it.
+fn check(place: &Place, node: &str) -> Command {
+    std::fs::copy(Path::new(ROOT).join("check"), place.0.join("check")).unwrap();
+    place.write("tests/browser/some.test.js", "");
+    place.program("node", node);
+    let mut check = Command::new("bash");
+    check
+        .arg(place.0.join("check"))
+        .env("PATH", place.path())
+        .env("TMPDIR", &place.0)
+        .env("OUT", place.0.join("out"))
+        .stdout(Stdio::null());
+    check
+}
+
+#[test]
+fn an_interrupted_check_leaves_nothing() {
+    let place = Place::new("interrupted");
+    // As a session with a console at work, its program waits for a second signal.
+    let node = r#"#!/bin/bash
+mktemp -d "$TMPDIR/home-XXXX" >"$OUT.home"
+bash -c 'trap "trap exit INT TERM" INT TERM; echo $$ >"$OUT.part"; mv "$OUT.part" "$OUT"
+  for i in {1..600}; do sleep 0.1; done' &
+wait
+"#;
+    let mut check = check(&place, node).arg("browser").spawn().unwrap();
+    let program = loop {
+        assert!(check.try_wait().unwrap().is_none(), "it ended too early");
+        if let Ok(program) = std::fs::read_to_string(place.0.join("out")) {
+            break program;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let _ = Command::new("kill").arg(check.id().to_string()).status();
+    assert!(!check.wait().unwrap().success());
+    let left = Command::new("kill")
+        .args(["-9", program.trim()])
+        .stderr(Stdio::null())
+        .status();
+    assert!(!left.unwrap().success(), "the program still ran");
+    let home = std::fs::read_to_string(place.0.join("out.home")).unwrap();
+    assert!(
+        !Path::new(home.trim()).exists(),
+        "its folder is still there"
+    );
+}
+
+#[test]
+fn the_check_tests_what_it_built() {
+    let place = Place::new("built");
+    place.program("cargo", "#!/bin/sh\n");
+    let done = check(&place, "#!/bin/sh\necho \"$ADE\" >\"$OUT\"\n")
+        .env("ADE", "/an/older/program")
+        .env("CARGO_TARGET_DIR", place.0.join("other"))
+        .status();
+    assert!(done.unwrap().success());
+    assert_eq!(
+        std::fs::read_to_string(place.0.join("out")).unwrap().trim(),
+        place.0.join("other/debug/openseat-ade").to_str().unwrap()
+    );
+}
