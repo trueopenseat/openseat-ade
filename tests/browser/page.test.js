@@ -366,7 +366,6 @@ test('all', parallel, async t => {
       await s.page.getByText('The agent was stopped').waitFor()
       // Shown pages cannot open it while the person is elsewhere.
       await s.page.locator('#text').click()
-      await inner.locator('body').evaluate(() => 0).catch(() => {})
       await s.page.frames().find(f => f.url().endsWith('/frame')).evaluate(() => parent.postMessage({ t: 'find' }, '*'))
       await s.page.waitForTimeout(200)
       assert.equal(await finder.isVisible(), false)
