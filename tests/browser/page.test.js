@@ -4,9 +4,12 @@ const { test, after } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const http = require('node:http')
+const { spawnSync } = require('node:child_process')
 const { start, end, stop } = require('./harness.js')
 
 after(stop)
+/** Starts a program where the system gives out no inotify instance. */
+const withoutInotify = ['unshare', '--map-root-user', 'sh', '-c', 'echo 0 > /proc/sys/user/max_inotify_instances && exec "$0" "$@"']
 const parallel = { concurrency: 4 }
 
 const PDF = (() => {
@@ -23,7 +26,7 @@ const PDF = (() => {
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
 
 test('all', parallel, async t => {
-  const it = (name, run) => t.test(name, { timeout: 90000 }, run)
+  const it = (name, run, skip = false) => t.test(name, { timeout: 90000, skip }, run)
   await Promise.all([
     it('a conversation, items, look and give', async () => {
       const s = await start()
@@ -197,6 +200,19 @@ test('all', parallel, async t => {
       await s.sees('Nobody is watching now')
       await s.item().getByText('Later').waitFor()
     }),
+
+    it('it works without inotify, and says so once', async () => {
+      const s = await start({ under: withoutInotify })
+      await s.sees('INTRO True')
+      s.file('a.txt', 'one')
+      assert.match((await s.agent('ade show a.txt')).out, /^Shown\.$/m)
+      await s.item().getByText('one').waitFor()
+      const both = await Promise.all([s.ade('list'), s.ade('read', 'a.txt')])
+      assert.deepEqual(both.map(r => r.code), [0, 0])
+      await end(s)
+      assert.equal(s.child.exitCode, 0)
+      assert.equal(s.printed.match(/inotify/g)?.length, 1, s.printed)
+    }, spawnSync(withoutInotify[0], [...withoutInotify.slice(1), 'true']).status !== 0 && 'no unshare'),
 
     it('Enter is not sent into a question', async () => {
       const s = await start({ agent: 'ask' })

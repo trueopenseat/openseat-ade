@@ -249,10 +249,10 @@ async fn serve(options: Options) -> Result<(), String> {
     let answers = app.clone();
     let result = tokio::select! {
         r = page => r.map_err(|e| e.to_string()),
-        r = mailbox.serve(move |request, body| {
+        never = mailbox.serve(move |request, body| {
             let app = answers.clone();
             async move { app.answer(request, body).await }
-        }) => r.map_err(|e| e.to_string()),
+        }) => never,
         () = leave(&mut signals, &app, options.socket.is_some()) => Ok(()),
     };
     // Nobody listens any more, and the next session may want the same place

@@ -4,15 +4,17 @@
 //! forbids every socket.
 
 use crate::wire::{Answer, MAX_REQUEST, VERSION, unpack};
-use futures_util::StreamExt;
-use inotify::{Inotify, WatchMask};
+use futures_util::{Stream, StreamExt};
+use inotify::{EventStream, Inotify, WatchMask};
 use rustix::fs::{Mode, OFlags};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::future::Future;
-use std::io::{self, Read};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub struct Mailbox {
     pub dir: PathBuf,
@@ -43,35 +45,89 @@ impl Mailbox {
         self.dir.join("ade")
     }
 
-    /// Answers requests until the program ends.
-    pub async fn serve<F, Fut>(&self, handle: F) -> io::Result<()>
+    /// Answers requests, for as long as it is polled.
+    pub async fn serve<F, Fut>(&self, handle: F) -> !
     where
         F: Fn(Value, Vec<u8>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Answer> + Send,
     {
-        let inotify = Inotify::init()?;
-        inotify.watches().add(&self.dir, WatchMask::MOVED_TO)?;
-        let mut events = inotify.into_event_stream(vec![0u8; 4096])?;
+        self.serve_on(watch(&self.dir), handle).await
+    }
+
+    /// Looks into the folder after each event. Without events, or when they
+    /// fail, it looks now and then: the system has few inotify instances for
+    /// each account.
+    async fn serve_on<S, E, F, Fut>(&self, events: io::Result<S>, handle: F) -> !
+    where
+        S: Stream<Item = io::Result<E>> + Unpin,
+        F: Fn(Value, Vec<u8>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Answer> + Send,
+    {
+        let mut events = events.map_err(without_events).ok();
         let handle = Arc::new(handle);
-        while let Some(event) = events.next().await {
-            let Some(name) = event?.name else { continue };
-            let Some(id) = name.to_str().and_then(request_id) else {
+        let mut known = HashSet::new();
+        loop {
+            // If it cannot be read now, the next look may succeed.
+            if let Ok(there) = requests(&self.dir) {
+                for id in there.difference(&known) {
+                    let base = self.dir.join(id);
+                    let handle = handle.clone();
+                    tokio::spawn(async move {
+                        let answer = match take(&base) {
+                            Ok((request, body)) => handle(request, body).await,
+                            Err(why) => Answer::new(1, format!("the request was refused: {why}.")),
+                        };
+                        if let Err(e) = reply(&base, &answer) {
+                            eprintln!("openseat-ade: cannot answer the agent: {e}");
+                        }
+                    });
+                }
+                known = there;
+            }
+            let Some(stream) = &mut events else {
+                tokio::time::sleep(LOOK).await;
                 continue;
             };
-            let base = self.dir.join(id);
-            let handle = handle.clone();
-            tokio::spawn(async move {
-                let answer = match take(&base) {
-                    Ok((request, body)) => handle(request, body).await,
-                    Err(why) => Answer::new(1, format!("the request was refused: {why}.")),
-                };
-                if let Err(e) = reply(&base, &answer) {
-                    eprintln!("openseat-ade: cannot answer the agent: {e}");
-                }
-            });
+            let why = match stream.next().await {
+                Some(Ok(_)) => continue,
+                Some(Err(why)) => why,
+                None => ErrorKind::UnexpectedEof.into(),
+            };
+            without_events(why);
+            events = None;
         }
-        Ok(())
     }
+}
+
+/// How often it looks without inotify. `ade` waits 2 seconds for a sign.
+const LOOK: Duration = Duration::from_millis(100);
+
+fn watch(dir: &Path) -> io::Result<EventStream<Vec<u8>>> {
+    let inotify = Inotify::init()?;
+    inotify.watches().add(dir, WatchMask::MOVED_TO)?;
+    inotify.into_event_stream(vec![0; 4096])
+}
+
+fn without_events(why: io::Error) {
+    eprintln!(
+        "openseat-ade: the system does not say when the agent uses \"ade\" (inotify: {why}). \
+         So the program looks ten times a second. Everything works."
+    );
+}
+
+/// The requests that wait or are being taken.
+fn requests(dir: &Path) -> io::Result<HashSet<String>> {
+    let mut found = HashSet::new();
+    for entry in std::fs::read_dir(dir)? {
+        found.extend(
+            entry?
+                .file_name()
+                .to_str()
+                .and_then(request_id)
+                .map(String::from),
+        );
+    }
+    Ok(found)
 }
 
 impl Drop for Mailbox {
@@ -166,6 +222,80 @@ mod tests {
             assert!(take(&base(n)).is_err());
             assert!(base(n).with_extension("req").symlink_metadata().is_err());
         }
+    }
+
+    /// Starts to wait for requests with these events, and then makes two.
+    async fn answers(events: io::Result<Vec<io::Result<()>>>) {
+        let mailbox = Mailbox::create().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = calls.clone();
+        let serve = mailbox.serve_on(events.map(futures_util::stream::iter), move |_, body| {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async { Answer::new(0, String::from_utf8(body).unwrap()) }
+        });
+        let ask = async {
+            for n in 1..=2 {
+                tokio::time::sleep(LOOK * 2).await;
+                let base = mailbox.dir.join(format!("{n:032x}"));
+                let request = crate::wire::pack(&serde_json::json!({"v": VERSION}), b"hello");
+                write_new(&base.with_extension("tmp"), &request).unwrap();
+                std::fs::rename(base.with_extension("tmp"), base.with_extension("req")).unwrap();
+                while !base.with_extension("ans").exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert!(base.with_extension("ack").exists());
+                let answer = std::fs::read_to_string(base.with_extension("ans")).unwrap();
+                assert!(answer.contains("hello"), "{answer}");
+            }
+            // It looks a few times more, and answers nothing twice.
+            tokio::time::sleep(LOOK * 3).await;
+        };
+        tokio::select! {
+            never = serve => never,
+            r = tokio::time::timeout(Duration::from_secs(20), ask) => r.unwrap(),
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn requests_are_answered_without_inotify() {
+        let error = || io::Error::from_raw_os_error(24);
+        answers(Err(error())).await;
+        // It fails later, or says that there is nothing more.
+        answers(Ok(vec![Ok(()), Err(error())])).await;
+        answers(Ok(vec![])).await;
+    }
+
+    /// What cannot be deleted stays in the folder.
+    #[tokio::test]
+    async fn a_request_that_stays_is_answered_once() {
+        let mailbox = Mailbox::create().unwrap();
+        let base = mailbox.dir.join("a".repeat(32));
+        let stuck = base.with_extension("req");
+        std::fs::create_dir_all(stuck.join("inner")).unwrap();
+        std::fs::write(stuck.join("inner/file"), "").unwrap();
+        let mode = |mode| {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+            std::fs::set_permissions(stuck.join("inner"), mode).unwrap();
+        };
+        mode(0o500);
+        let none: io::Result<futures_util::stream::Empty<io::Result<()>>> =
+            Err(ErrorKind::Other.into());
+        let serve = mailbox.serve_on(none, |_, _| async { Answer::new(0, "") });
+        let look = async {
+            while !base.with_extension("ans").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            std::fs::remove_file(base.with_extension("ans")).unwrap();
+            std::fs::remove_file(base.with_extension("ack")).unwrap();
+            tokio::time::sleep(LOOK * 3).await;
+        };
+        tokio::select! {
+            never = serve => never,
+            r = tokio::time::timeout(Duration::from_secs(20), look) => r.unwrap(),
+        }
+        assert!(stuck.exists() && !base.with_extension("ack").exists());
+        mode(0o700);
     }
 
     #[test]
