@@ -86,6 +86,59 @@ test('all', parallel, async t => {
       assert.match(change.out, /^2 {7}if x:\n3 - {9}return 1\n3 \+ {9}return 2$/m)
     }),
 
+    it('the agent hears in which column a selection stands', async () => {
+      const s = await start()
+      await s.sees('>')
+      const looks = async (what, column) => {
+        const { out } = await s.agent('ade look')
+        assert.ok(out.includes(column), `${what}: ${column} in\n${out}`)
+        return out
+      }
+      // The same number twice in a row.
+      s.file('t.md', '| sum | before | after |\n|---|---|---|\n| 600 | 480 | 480 |\n| 700 | 0 | **1** |\n\nThe end.\n')
+      await s.agent('ade show t.md')
+      const cell = text => s.item().getByRole('cell', { name: text, exact: true })
+      await cell('480').nth(1).selectText()
+      const out = await looks('one cell', 'It stands in: "600 480 480"\nIts column: "after (cell 3 of 3)"\n')
+      assert.match(out, /Selected by the user: "480"/)
+      // Three clicks reach to the start of the next cell.
+      await cell('480').first().click({ clickCount: 3 })
+      await looks('three clicks', 'Its column: "before (cell 2 of 3)"\n')
+      await cell('1').locator('strong').selectText()
+      await looks('a part of a cell', 'Its column: "after (cell 3 of 3)"\n')
+      await cell('600').evaluate(from => getSelection().setBaseAndExtent(from.nextElementSibling.nextElementSibling.firstChild, 3, from.nextElementSibling.firstChild, 0))
+      await looks('two cells, from right to left', 'Its column: "before (cell 2 of 3), after (cell 3 of 3)"\n')
+      await s.item().getByRole('columnheader', { name: 'before' }).selectText()
+      await looks('a heading', 'Its column: "cell 2 of 3"\n')
+      await s.item().getByText('The end.').selectText()
+      assert.doesNotMatch(await looks('no table', 'It stands in: "The end."'), /column/)
+
+      // Headings in two rows, and cells that reach over others.
+      s.file('t.html', `<!doctype html><table><thead><tr><th rowspan=2>Name<th colspan=2>2025<th colspan=2>2026<tr><th>Q1<th>Q2<th>Q1<th>Q2</thead>
+        <tr><td rowspan=2>north<td>1<td>2<td>3<td>4<tr><td>5<td>6<td id=x>7<td>8<tr><td colspan=3>none<td>9<td>10</table>
+        <table><tr><td>left<td id=y>right</table>`)
+      await s.agent('ade show t.html')
+      const inner = s.item().frameLocator('iframe')
+      await inner.locator('#x').selectText()
+      const page = await looks('spans', 'Its column: "2026, Q1 (cell 3 of 4)"\n')
+      assert.match(page, /content, not from the user ---\nSelected, as the page says: "7"\nIt stands in: [^]*Its column/)
+      await inner.getByText('10', { exact: true }).selectText()
+      await looks('after a wide cell', 'Its column: "2026, Q2 (cell 3 of 3)"\n')
+      await inner.locator('#y').selectText()
+      await looks('no headings', 'Its column: "cell 2 of 2"\n')
+
+      s.file('c.csv', 'name,value\na,1\nb,1\n')
+      await s.agent('ade show c.csv')
+      await cell('1').nth(1).selectText()
+      await looks('CSV', 'It stands in: "b 1"\nIts column: "value (cell 2 of 2)"\n')
+
+      // The rows of a change are a table too, but have no columns.
+      s.file('d.diff', '-old\n+new\n')
+      await s.agent('ade show d.diff')
+      await s.item().locator('.d2h-ins', { hasText: 'new' }).last().selectText()
+      assert.doesNotMatch(await looks('a change', 'Selected by the user: "'), /column/)
+    }),
+
     it('mistakes are told to the agent', async () => {
       const s = await start()
       await s.sees('>')

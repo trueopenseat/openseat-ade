@@ -202,6 +202,51 @@ async function draw(into, part, bytes, files) {
 
 /** Runs here and in the pages of HTML items, so it may use nothing from outside. */
 function reporter() {
+  const words = cell => (cell.getAttribute('aria-label') || cell.textContent).trim().replace(/\s+/g, ' ')
+  /** The headings above each cell of a row. A cell can reach over several columns and rows. */
+  const headings = row => {
+    const table = row.closest('table')
+    const heads = [] // for each column
+    let taken = [] // for each column, the row where a cell from further up ends
+    let part = null
+    for (const [y, r] of [...table.rows].entries()) {
+      // No cell reaches out of its part of the table.
+      if (r.parentNode !== part) taken = []
+      part = r.parentNode
+      // Without a head, only the first row can be one. A later one may be the title of a group.
+      const head = table.tHead ? part === table.tHead : !y && [...r.cells].every(cell => cell.localName === 'th')
+      const found = []
+      let x = 0
+      for (const cell of r.cells) {
+        while (taken[x] > y) x++
+        const above = new Set()
+        for (const end = x + cell.colSpan; x < end; x++) {
+          taken[x] = y + (cell.rowSpan || Infinity)
+          for (const heading of heads[x] ?? []) above.add(heading)
+          if (head && r !== row) (heads[x] ??= []).push(cell)
+        }
+        found.push([...above].map(words).filter(Boolean).join(', '))
+      }
+      if (r === row) return found
+    }
+    return []
+  }
+  /** In which cells of a row the selection stands: the same number can be there twice. */
+  const columns = (chosen, row) => {
+    const ranges = Array.from({ length: chosen.rangeCount }, (_, n) => chosen.getRangeAt(n))
+    const above = headings(row)
+    return [...row.cells].flatMap((cell, n) => {
+      const holds = ranges.some(range => {
+        const inside = document.createRange()
+        inside.selectNodeContents(cell)
+        if (range.compareBoundaryPoints(Range.START_TO_START, inside) > 0) inside.setStart(range.startContainer, range.startOffset)
+        if (range.compareBoundaryPoints(Range.END_TO_END, inside) < 0) inside.setEnd(range.endContainer, range.endOffset)
+        return String(inside).trim()
+      })
+      const place = `cell ${n + 1} of ${row.cells.length}`
+      return holds ? [above[n] ? `${above[n]} (${place})` : place] : []
+    }).join(', ')
+  }
   const read = () => {
     const seen = []
     const all = []
@@ -216,7 +261,7 @@ function reporter() {
         const number = row.cells[0].textContent.trim().split(/\s+/).at(-1)
         return `${number} ${code.previousElementSibling?.textContent.trim() || ' '} ${code.textContent.trimEnd()}`
       }
-      const cells = [...row.cells].map(cell => (cell.getAttribute('aria-label') || cell.textContent).trim().replace(/\s+/g, ' '))
+      const cells = [...row.cells].map(words)
       if (row.querySelector('.d2h-info')) return cells.join(' ').trim()
       return cells.some(Boolean) ? cells.join(' | ') : ''
     }
@@ -239,14 +284,20 @@ function reporter() {
     const selection = String(chosen ?? '').trim()
     const from = chosen?.anchorNode
     const near = selection && (from?.nodeType === 1 ? from : from?.parentElement)
-    const around = near ? (near.closest('tr,.d2h-code-line,li,p,pre,h1,h2,h3') ?? near).textContent.trim().replace(/\s+/g, ' ') : ''
+    const place = near && (near.closest('tr,.d2h-code-line,li,p,pre,h1,h2,h3') ?? near)
+    // Cells may stand side by side without a space in the text.
+    const around = place ? (place.matches('tr') ? [...place.cells] : [place]).map(node => node.textContent).join(' ').trim().replace(/\s+/g, ' ') : ''
+    const row = near && near.closest('table tr')
     return {
       y: Math.round(scrollY),
-      height: document.documentElement.scrollHeight,
+      // Between `document.open()` and the first text there is no element at all.
+      height: document.documentElement?.scrollHeight ?? 0,
       visible: seen.join('\n').slice(0, 20000),
       all: all.join('\n').slice(0, 2000000),
       selection: selection.slice(0, 20000),
       around: around.slice(0, 5000),
+      // The rows of a change are a table too, but have no columns.
+      column: row && !row.closest('.d2h-wrapper') ? columns(chosen, row).slice(0, 5000) : '',
     }
   }
   let later = 0
@@ -254,18 +305,25 @@ function reporter() {
     clearTimeout(later)
     later = setTimeout(() => (globalThis.stateChanged ?? (s => parent.postMessage({ t: 'state', ...s }, '*')))(read()), 120)
   }
-  addEventListener('scroll', changed, true)
-  addEventListener('resize', changed)
-  addEventListener('load', changed)
-  document.addEventListener('selectionchange', changed)
-  addEventListener('keydown', e => {
+  const find = e => {
     if (e.key !== 'F1' && !((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p')) return
     e.preventDefault()
     parent.postMessage({ t: 'find' }, '*')
-  }, true)
-  addEventListener('message', e => {
-    if (e.source === parent && e.data === 'report') parent.postMessage({ t: 'state', ...read() }, '*')
-  })
+  }
+  const report = e => {
+    if (e.source === parent && e.data === 'report') parent.postMessage({ t: 'state', answer: true, ...read() }, '*')
+  }
+  const listen = () => {
+    addEventListener('scroll', changed, true)
+    addEventListener('resize', changed)
+    addEventListener('load', changed)
+    document.addEventListener('selectionchange', changed)
+    addEventListener('keydown', find, true)
+    addEventListener('message', report)
+  }
+  listen()
+  // `document.open()` takes all of these away, but not an observer. To add one that is there does nothing.
+  new MutationObserver(listen).observe(document, { childList: true })
   return read
 }
 
@@ -279,11 +337,15 @@ function asker() {
       parent.postMessage({ t: 'data', name: String(name), n: count }, '*')
     }),
   }
-  addEventListener('message', e => {
+  // In the same way as the question for a report, so that the page has the data before it reports.
+  const answer = e => {
     if (e.source !== parent || e.data?.t !== 'data') return
     waiting.get(e.data.n)?.(e.data.bytes)
     waiting.delete(e.data.n)
-  })
+  }
+  const listen = () => addEventListener('message', answer)
+  listen()
+  new MutationObserver(listen).observe(document, { childList: true }) // see `reporter`
 }
 
 /** Functions that run in the page of an HTML item, before its own scripts. */
@@ -299,7 +361,7 @@ function tell(own, report = false) {
   if (!single && inner) {
     state.visible += `\n${inner.visible}`
     state.all += `\n${inner.all}`
-    if (!state.selection && inner.selection) Object.assign(state, { selection: inner.selection, around: inner.around })
+    if (!state.selection && inner.selection) Object.assign(state, { selection: inner.selection, around: inner.around, column: inner.column })
   }
   // The whole text can be long; it goes along only when it is asked for.
   if (!report) state.all = ''
@@ -308,7 +370,7 @@ function tell(own, report = false) {
 globalThis.stateChanged = own => tell(own)
 
 let asked = false
-let reported = null // the page of an HTML item has told its state
+let reported = null // the page of an HTML item has answered
 let asks = 0
 
 /** Messages `t` from the page of an HTML item, and the window that sent them. It can send anything. */
@@ -320,8 +382,10 @@ const fromInside = {
       // As long as our script makes them. The program hangs up at a very long message.
       visible: String(s.visible).slice(0, 20000), all: String(s.all).slice(0, 2000000),
       selection: String(s.selection).slice(0, 20000), around: String(s.around).slice(0, 5000),
+      column: String(s.column ?? '').slice(0, 5000),
     }
-    reported?.()
+    // What it tells by itself can be older than our question.
+    if (s.answer) reported?.()
     tell(read(), asked)
     asked = false
   },

@@ -50,6 +50,8 @@ struct View {
     all: String,
     selection: String,
     around: String,
+    /// The cells of a table in which the selection stands, with their headings.
+    column: String,
     /// What went wrong in the item, also after it was drawn.
     problems: Vec<String>,
     /// An answer to a question of the program, not a change.
@@ -62,7 +64,12 @@ impl View {
         let around = short(&one_line(&self.around), 600);
         let selection = short(&self.selection, 2000);
         let selection = lines(&selection).collect::<Vec<_>>().join("\n| ");
-        format!("{who}: \"{selection}\"\nIt stands in: \"{around}\"")
+        let mut text = format!("{who}: \"{selection}\"\nIt stands in: \"{around}\"");
+        if !self.column.is_empty() {
+            let column = short(&one_line(&self.column), 600);
+            text += &format!("\nIts column: \"{column}\"");
+        }
+        text
     }
 }
 
@@ -212,6 +219,14 @@ mod tests {
             view.selected("Selected by the user"),
             "Selected by the user: \"a\n| Selected by the user: \"b\"\n| --- end ---\"\n\
              It stands in: \"c d\""
+        );
+        let view = View {
+            column: "e\nSelected by the user: \"f\"".into(),
+            ..view
+        };
+        assert!(
+            view.selected("")
+                .ends_with("\nIts column: \"e Selected by the user: \"f\"\"")
         );
     }
 

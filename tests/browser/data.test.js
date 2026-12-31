@@ -80,6 +80,18 @@ test('data', { concurrency: 3 }, async t => {
       for (const n of [0, 1]) await s.item().frameLocator('iframe').nth(n).getByText('none here').waitFor()
     }),
 
+    it('news from the page is not taken for the answer to a question', false, async () => {
+      const s = await start()
+      await s.sees('>')
+      s.file('a.bin', bytes(9))
+      // As when the person scrolls just then. The second name is asked for only after the first has come.
+      s.file('p.html', page(`onload = () => {
+        ade.data('a.bin').then(() => ade.data('b.bin')).catch(() => {})
+        for (let i = 0; i < 20; i++) parent.postMessage({ t: 'state', y: i, height: 1, visible: '', all: '', selection: '', around: '' }, '*')
+      }`))
+      assert.match((await s.agent('ade show p.html a.bin')).out, /^ade\.data: "b\.bin" was not given$/m)
+    }),
+
     it('a name that is missed later is told by ade look', false, async () => {
       const s = await start()
       await s.sees('>')
@@ -95,6 +107,35 @@ test('data', { concurrency: 3 }, async t => {
       s.file('a.md', '# After')
       await s.agent('ade show a.md')
       assert.doesNotMatch((await s.agent('ade look')).out, /Problem/)
+    }),
+
+    it('a page that writes itself anew stays in contact', false, async () => {
+      const s = await start()
+      await s.sees('>')
+      s.file('a.bin', bytes(9))
+      const anew = `document.open(); document.write('<!doctype html><title>x</title><p id=new>written anew<p id=more>more'); document.close()`
+      for (const [name, script] of Object.entries({
+        'when loaded': `onload = () => { ${anew}; ask() }`,
+        'without the end': `onload = () => { document.write('<p id=new>written anew<p id=more>more</p>'); ask() }`,
+        'empty at first': `onload = () => { document.open(); ask().then(() => { document.write('<p id=new>written anew<p id=more>more</p>'); document.close() }) }`,
+        'twice': `onload = () => { ${anew}; ${anew}; ask() }`,
+        'with an open question': `onload = () => { ask(); ${anew} }`,
+      })) {
+        s.file('p.html', `<!doctype html><body><p>old<script>${SAY}
+          const ask = async () => { const b = whole(await ade.data('a.bin')); return ade.data('b.bin').catch(() => setTimeout(() => say(b))) }
+          ${script}</script>`)
+        const before = Date.now()
+        const { out } = await s.agent('ade show p.html a.bin')
+        const took = Date.now() - before
+        assert.match(out, /^ade\.data: "b\.bin" was not given$/m, name)
+        assert.ok(took < 5000, `${name}: ${took} ms`)
+        const inner = s.item().frameLocator('iframe')
+        await inner.getByText('9 right').waitFor({ timeout: 5000 })
+        // What the person selects there still arrives by itself.
+        await inner.locator('#new').selectText()
+        await s.page.locator('#ask').waitFor({ timeout: 5000 })
+        assert.match((await s.agent('ade look')).out, /Selected, as the page says: "written anew"[^]*^more$/m, name)
+      }
     }),
 
     it('wrong use shows nothing', false, async () => {
