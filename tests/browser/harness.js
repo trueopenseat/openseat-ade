@@ -65,7 +65,7 @@ async function start({ under = [], studio, agent = 'paste', width = 1280, height
   const work = path.join(home, 'work')
   fs.mkdirSync(work, { recursive: true })
   fs.writeFileSync(path.join(home, 'config.toml'), config + more +
-    Object.entries(console).map(([name, command]) => `[console.${name}]\ncommand = ["${command}"]\n`).join(''))
+    Object.entries(console).map(([name, command]) => `[console.${name}]\ncommand = ${JSON.stringify([command].flat())}\n`).join(''))
   const socket = path.join(home, 'ade.sock')
   const onSocket = studio ? ['--socket', socket] : []
   const [first, ...rest] = [...under, program, ...args ?? [work, '--agent', agent, '--config', path.join(home, 'config.toml'), ...onSocket]]

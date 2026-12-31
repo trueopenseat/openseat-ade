@@ -134,7 +134,7 @@ function showSession(s) {
   const another = others.length ? [button('Another agent', () => showSession({ ...s, agent: null }))] : []
   if (!s.agent) {
     cover('Which agent?', 'It works in this folder. The choice is remembered.',
-      ...s.agents.map(agent => button(agent, () => { cover(''); send({ t: 'start', agent }) })))
+      ...s.agents.map(agent => button(`Start ${agent}`, () => { cover(''); send({ t: 'start', agent }) })))
     return
   }
   if (s.trust) {

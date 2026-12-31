@@ -138,7 +138,13 @@ test('together', { concurrency: 3 }, async t => {
       for (let i = 0; i < 3; i++) await s.page.keyboard.press('Backspace')
       await s.page.keyboard.press('Enter')
       await mode(s, 'free')
-      assert.equal((await s.ade('run', lang, l.print('a'))).out.includes(taken.join(' ')), true)
+      // The Enter can still be at work.
+      for (let i = 0; i < 100; i++) {
+        end = await s.ade('run', lang, l.print('a'))
+        if (end.code === 0) break
+        await s.page.waitForTimeout(100)
+      }
+      assert.ok(end.out.includes(taken.join(' ')), end.out)
     })),
 
     it('the agent learns of a picture of the person', noPython, async () => {

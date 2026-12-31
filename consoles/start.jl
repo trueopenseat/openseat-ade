@@ -110,7 +110,9 @@ end
 # The line editor draws a lot, so what was typed is told apart.
 function typed(ast)
     text = try
-        Base.active_repl.interface.modes[1].hist.history[end]
+        last = Base.active_repl.interface.modes[1].hist.history[end]
+        # Since Julia 1.13 it is more than the text.
+        last isa AbstractString ? last : last.content::AbstractString
     catch
         string(ast)
     end

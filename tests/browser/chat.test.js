@@ -108,11 +108,11 @@ test('a chat', { concurrency: 4 }, async t => {
       assert.equal(fs.existsSync(path.join(s.home, 'received.log')), false)
       // An agent with a terminal needs no such question.
       await s.page.getByRole('button', { name: 'Another agent' }).click()
-      await s.page.getByRole('button', { name: 'paste' }).click()
+      await s.page.getByRole('button', { name: 'Start paste' }).click()
       await s.sees('INTRO True')
       await s.say('exit')
       await s.page.getByRole('button', { name: 'Another agent' }).click()
-      await s.page.getByRole('button', { name: 'chat', exact: true }).click()
+      await s.page.getByRole('button', { name: 'Start chat', exact: true }).click()
       await s.page.getByRole('button', { name: 'Yes, start chat' }).click()
       await s.ready()
       await end(s)

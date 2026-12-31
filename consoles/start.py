@@ -254,11 +254,11 @@ def _start():
 
         class Marked(Prompts):
             def in_prompt_tokens(self):
-                # Also asked for when it is drawn again. Only an empty one is
-                # free; the first one after code still has the old text.
+                # Also asked for when the same prompt is drawn again, as it is
+                # right after the start. A call of the agent may wait by then,
+                # and a second mark would say that it failed.
                 nonlocal fresh
-                app = shell and shell.pt_app
-                if fresh or not app or not app.default_buffer.text:
+                if fresh:
                     fresh = False
                     mark("ready")
                 return super().in_prompt_tokens()
@@ -275,12 +275,16 @@ def _start():
             # The line editor draws a lot; this is what was typed.
             mark("code;" + (info.raw_cell or "").encode("utf-8", "replace").hex())
 
-        def ended(result):
+        def asks(ask=shell.prompt_for_code):
             nonlocal fresh
             fresh = True
+            return ask()
+
+        def ended(result):
             if result.result is not None:
                 rich(result.result)
 
+        shell.prompt_for_code = asks
         shell.events.register("pre_run_cell", started)
         shell.events.register("post_run_cell", ended)
         app.start()
