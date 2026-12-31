@@ -132,25 +132,29 @@ fn start_socket(name: &str) -> OnSocket {
 impl OnSocket {
     fn get(&self, path: &str, headers: &str) -> String {
         let stream = UnixStream::connect(&self.path).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_millis(500)))
-            .unwrap();
+        stream.set_read_timeout(PATIENCE).unwrap();
         ask(stream, path, headers)
     }
 }
 
 fn get(address: &str, path: &str, headers: &str) -> String {
     let stream = TcpStream::connect(address).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .unwrap();
+    stream.set_read_timeout(PATIENCE).unwrap();
     ask(stream, path, headers)
 }
 
+/// Gives the whole answer if the connection closes after it, else its head.
 fn ask(mut stream: impl Read + Write, path: &str, headers: &str) -> String {
     write!(stream, "GET {path} HTTP/1.1\r\n{headers}\r\n").unwrap();
+    let closes = headers.contains("Connection: close");
     let mut out = vec![];
-    let _ = stream.read_to_end(&mut out);
+    let mut buffer = [0; 4096];
+    while closes || !out.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => out.extend(&buffer[..n]),
+        }
+    }
     String::from_utf8_lossy(&out).into_owned()
 }
 
