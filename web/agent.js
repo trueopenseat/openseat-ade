@@ -30,42 +30,71 @@ $('keys').onmousedown = e => e.preventDefault()
 
 // The message field
 
-/** The letters on the screen, without spaces and frames, and those near the cursor. */
-function letters() {
-  const buffer = terminal.buffer.active
-  const rows = []
-  for (let y = 0; y < terminal.rows; y++) {
-    rows.push(buffer.getLine(buffer.baseY + y)?.translateToString(true) ?? '')
-  }
-  const bare = lines => lines.join('').replace(/[\s\u2500-\u259f|>❯›]/g, '')
-  return { all: bare(rows), near: bare(rows.slice(Math.max(0, buffer.cursorY - 8), buffer.cursorY + 9)) }
-}
+const unframed = text => text.replace(/[\s\u2500-\u259f]/g, '')
+const bare = text => unframed(text).replace(/[|>❯›]/g, '')
 const count = (text, part) => (part ? text.split(part).length - 1 : 0)
 const pasted = text => (text.match(/\[Pasted/gi) || []).length
 const pause = ms => new Promise(done => setTimeout(done, ms))
 
-let before = null
+/** What stands in the terminal. With `old`, an earlier look, also the rows
+ *  that have gone up out of the screen since then. */
+function look(old) {
+  const buffer = terminal.buffer.active
+  const row = (y, end) => buffer.getLine(y)?.translateToString(!end, 0, end) ?? ''
+  const cursor = buffer.baseY + buffer.cursorY
+  let top = buffer.baseY
+  // Only if they are the same as before: an agent that draws everything anew
+  // writes old messages there, too.
+  const from = old?.mark?.line ?? -1
+  if (from >= 0 && old.rows.every((text, y) => from + y >= top || text === row(from + y))) top = Math.min(top, from)
+  const rows = []
+  for (let y = top; y < buffer.baseY + terminal.rows; y++) rows.push(row(y))
+  const at = cursor - top
+  return {
+    rows,
+    all: bare(rows.join('')),
+    near: bare(rows.slice(Math.max(0, at - 8), at + 9).join('')),
+    front: unframed(rows.slice(0, at).join('') + (buffer.cursorX ? row(cursor, buffer.cursorX) : '')),
+  }
+}
+
+/** How often `end` stands at the end of `text`, one behind the other. */
+function atEnd(text, end) {
+  let times = 0
+  while (end && text.endsWith(end, text.length - times * end.length)) times++
+  return times
+}
+
+/** Whether a message has come into the terminal since the look `old`. */
+function arrived(text, old) {
+  const now = look(old)
+  // Surely, if its end, or a sign for pasted text, now stands right before the
+  // cursor. A field may show only the last rows of a long message.
+  const end = now.front.match(/\[Pasted[^\]]*\]$/i)?.[0] ?? unframed(text).slice(-20)
+  if (atEnd(now.front, end) > atEnd(old.front, end)) return true
+  // Some agents have the cursor elsewhere. Then its beginning has to be there
+  // once more than before.
+  const probe = bare(text).slice(0, 20)
+  return count(now.all, probe) > count(old.all, probe) || pasted(now.all) > pasted(old.all) ||
+    count(now.near, probe) > count(old.near, probe)
+}
+
 function say(text) {
   if (session?.state !== 'running') return false
   if (session.chat) return sayInChat(text)
   notice('')
-  before = letters()
   send({ t: 'message', text, paste: terminal.modes.bracketedPasteMode })
   return true
 }
 
 /** Sends Enter only when the text really stands in the terminal. Otherwise it
  *  could confirm what the agent has preselected in a question. */
-async function confirmTyped(text) {
+async function confirmTyped(text, old) {
   const mine = ++trying
-  const probe = text.replace(/[\s\u2500-\u259f|>❯›]/g, '').slice(0, 20)
-  const old = before ?? { all: '', near: '' }
   for (let i = 0; i < 20; i++) {
     await pause(50)
     if (mine !== trying) return
-    const now = letters()
-    if (count(now.all, probe) > count(old.all, probe) || pasted(now.all) > pasted(old.all) ||
-        (count(now.near, probe) > count(old.near, probe))) {
+    if (arrived(text, old)) {
       await pause(100)
       if (mine === trying) send({ t: 'enter' })
       return
@@ -164,7 +193,11 @@ function showSession(s) {
 
 on('session', showSession)
 on('output', (head, body) => { if (!head.term) terminal.take(body, head.past) })
-on('typed', head => confirmTyped(head.text))
+// The program says this before it types, so all that is written until now is older.
+on('typed', head => terminal.write('', () => {
+  const mark = terminal.registerMarker(-terminal.buffer.active.cursorY)
+  confirmTyped(head.text, { ...look(), mark }).finally(() => mark?.dispose())
+}))
 on('open', () => {
   terminal.fit()
   terminal.tellSize()

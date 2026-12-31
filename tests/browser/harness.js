@@ -11,6 +11,7 @@ const playwright = require('playwright')
 
 const program = process.env.ADE ?? path.join(__dirname, '../../target/debug/openseat-ade')
 const agent = path.join(__dirname, 'agent.py')
+const field = path.join(__dirname, 'field.py')
 
 const config = `
 [agent.paste]
@@ -22,6 +23,10 @@ command = ["python3", "${agent}", "plain"]
 [agent.ask]
 command = ["python3", "${agent}", "ask"]
 intro = ["--intro", "{intro}"]
+[agent.full]
+command = ["python3", "${field}", "full"]
+[agent.below]
+command = ["python3", "${field}", "below"]
 [agent.stubborn]
 command = ["sh", "-c", "trap '' HUP TERM; echo STUBBORN; while :; do sleep 1; done"]
 [agent.missing]

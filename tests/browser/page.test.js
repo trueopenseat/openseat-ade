@@ -286,6 +286,39 @@ test('all', parallel, async t => {
       await s.sees('CONFIRMED')
     }),
 
+    ...['paste', 'full', 'below'].map(agent => it(`the same message again and again: ${agent}`, async () => {
+      const s = await start({ agent, height: 500 })
+      await s.sees(agent === 'paste' ? 'ANSWERS 1' : 'READY')
+      const lines = Array.from({ length: 14 }, (_, i) => `${i ? 'and' : 'Look at'} point ${i} of the long plan, and say what is missing there`)
+      // More of them than the terminal has room for, of one line and of many.
+      for (let sent = 1; sent <= 28; sent++) {
+        await s.say(lines.slice(0, Math.max(1, sent - 14)).join('\n'))
+        const taken = async () => {
+          const screen = await s.screen()
+          return agent === 'paste' ? screen.split('GOT').length > sent : screen.includes(`TAKEN ${sent}`)
+        }
+        while (!await taken()) {
+          const refused = await s.page.getByText('The agent did not take this').isVisible()
+          assert.ok(!refused, `message ${sent} was not sent:\n${await s.screen()}`)
+          await s.page.waitForTimeout(20)
+        }
+      }
+    })),
+
+    ...['full', 'below'].map(agent => it(`a question after the same message gets no Enter: ${agent}`, async () => {
+      const s = await start({ agent, height: 500 })
+      await s.sees('READY')
+      for (let i = 1; i < 12; i++) {
+        await s.say('ask me')
+        await s.sees(`TAKEN ${i}`)
+      }
+      await s.say('ask')
+      await s.sees('Do you trust')
+      await s.say('ask me')
+      await s.page.getByText('The agent did not take this').waitFor()
+      assert.doesNotMatch(await s.screen(), /CONFIRMED/)
+    })),
+
     it('an agent without arguments for it gets the introduction once', async () => {
       const s = await start({ agent: 'plain' })
       await s.sees('>')
