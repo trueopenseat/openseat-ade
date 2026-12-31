@@ -10,6 +10,7 @@ const { start, end, stop } = require('./harness.js')
 after(stop)
 /** Starts a program where the system gives out no inotify instance. */
 const withoutInotify = ['unshare', '--map-root-user', 'sh', '-c', 'echo 0 > /proc/sys/user/max_inotify_instances && exec "$0" "$@"']
+const noUnshare = spawnSync(withoutInotify[0], [...withoutInotify.slice(1), 'true']).status !== 0 && 'no unshare'
 const parallel = { concurrency: 4 }
 
 const PDF = (() => {
@@ -212,7 +213,15 @@ test('all', parallel, async t => {
       await end(s)
       assert.equal(s.child.exitCode, 0)
       assert.equal(s.printed.match(/inotify/g)?.length, 1, s.printed)
-    }, spawnSync(withoutInotify[0], [...withoutInotify.slice(1), 'true']).status !== 0 && 'no unshare'),
+    }, noUnshare),
+
+    it('it works without inotify when it cannot say so', async () => {
+      const s = await start({ under: withoutInotify.with(-1, withoutInotify.at(-1) + ' 2>/dev/full') })
+      await s.sees('INTRO True')
+      assert.equal((await s.ade('list')).code, 0)
+      await end(s)
+      assert.equal(s.child.exitCode, 0)
+    }, noUnshare),
 
     it('Enter is not sent into a question', async () => {
       const s = await start({ agent: 'ask' })

@@ -10,7 +10,7 @@ use rustix::fs::{Mode, OFlags};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::future::Future;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,7 +37,7 @@ impl Mailbox {
             .create_new(true)
             .mode(0o700)
             .open(mailbox.command())
-            .and_then(|mut f| io::Write::write_all(&mut f, script.as_bytes()))?;
+            .and_then(|mut f| f.write_all(script.as_bytes()))?;
         Ok(mailbox)
     }
 
@@ -109,7 +109,9 @@ fn watch(dir: &Path) -> io::Result<EventStream<Vec<u8>>> {
 }
 
 fn without_events(why: io::Error) {
-    eprintln!(
+    // `eprintln!` would end the program when nobody can read this.
+    let _ = writeln!(
+        io::stderr(),
         "openseat-ade: the system does not say when the agent uses \"ade\" (inotify: {why}). \
          So the program looks ten times a second. Everything works."
     );
@@ -190,7 +192,7 @@ fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    io::Write::write_all(&mut file, data)
+    file.write_all(data)
 }
 
 fn reply(base: &Path, answer: &Answer) -> io::Result<()> {
