@@ -96,7 +96,7 @@ The agent can open a web page in the panel, for example the one you are building
 
 It needs Chromium or Google Chrome, which you install. It runs without a window, with a new profile that is deleted at the end: none of your sign-ins are in it, and none are kept. It opens only `http` and `https`, and refuses downloads. The agent can read what you type there.
 
-When a page asks for a file, the panel asks you. The page gets only what you choose, at most 10 MB at once; a whole folder cannot be chosen. Ctrl+C or Cmd+C copies what is selected in the page, and so does *Copy what is selected in the browser* in the box of commands. A button of the page that copies by itself does not reach your clipboard. A click on a field for a date, a time or a colour opens the same kind of field in the panel.
+When a page asks for a file, the panel asks you. The page gets only what you choose, at most 10 MB at once; a whole folder cannot be chosen. Ctrl+C or Cmd+C copies what is selected in the page, and so does *Copy what is selected in the browser* in the box of commands. A button of the page that copies by itself does not reach your clipboard. A click on a field for a date, a time or a colour opens the same kind of field in the panel. Inside a frame that shows another site, choosing a file and copying do not work.
 
 Another command for it goes into the configuration file:
 

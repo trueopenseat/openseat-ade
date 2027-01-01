@@ -487,6 +487,8 @@ const CHOOSE: &str = r"function (at) {
 /// Closes the calendar of the browser itself, if one is open.
 const LEAVE: &str = "function () { this.blur() }";
 
+const FOLDER: &str = "function () { return this.webkitdirectory }";
+
 /// What is selected. A password is dots here.
 const SELECTED: &str = r"(() => {
   let page = document
@@ -789,12 +791,25 @@ impl Browse {
             until,
         );
         let field = or_changed(field.await)?;
+        let field = field["object"]["objectId"]
+            .as_str()
+            .ok_or_else(|| no(CHANGED))?;
+        let folder = self.run(session, field, FOLDER, json!([]), until).await?;
         let mut s = self.state.lock();
         let tab = s.browser.as_mut().and_then(Browser::tab);
-        let upload = tab.and_then(|t| t.upload.as_mut());
         // Another page would have come before the answer.
-        if let Some(upload) = upload.filter(|u| u.number == number) {
-            upload.object = field["object"]["objectId"].as_str().map(String::from);
+        let Some(tab) = tab.filter(|t| t.upload.as_ref().is_some_and(|u| u.number == number))
+        else {
+            return Ok(());
+        };
+        if folder == true {
+            // The browser would take files for it, and give the page nothing.
+            tab.upload = None;
+            s.note("It asks for a whole folder, and that does not work here.".into());
+            s.page
+                .tell(json!({"t": "browse-lost", "folder": true}), &[]);
+        } else if let Some(upload) = &mut tab.upload {
+            upload.object = Some(field.into());
             s.tell();
         }
         Ok(())

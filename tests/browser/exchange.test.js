@@ -38,6 +38,11 @@ const pages = {
     <input type=file aria-label=One><input type=file aria-label=Many multiple><p id=p>nothing</p>
     <script>onchange = async e => { p.textContent = 'got ' + (await Promise.all([...e.target.files].map(async f => f.name + ' ' + await f.text()))).join(' and ') }</script>`,
 }
+pages['/folder'] = pages['/upload'].replace('aria-label=One', 'aria-label=One webkitdirectory')
+// Says something else about its field when it is asked for the second time.
+pages['/lies'] = `<title>Lies</title><style>body{margin:0}input{display:block;width:300px;height:50px}</style><input type=date id=d><input type=date>
+  <script>let asked = 0
+  Object.defineProperty(d, 'type', { get: () => asked++ ? location.search.slice(1) : 'date' })</script>`
 pages['/framed'] = `<title>Framed</title><style>body{margin:0}iframe{display:block;width:400px;height:200px;border:0}</style>
   <iframe src="/upload"></iframe><button onclick="frames[0].location = '/upload?again'">Again</button><p id=q></p>
   <script>setInterval(() => { q.textContent = frames[0].document.getElementById('p')?.textContent }, 50)</script>`
@@ -145,6 +150,24 @@ test('what a page takes and gives', { concurrency: 2 }, async t => {
       return s
     }),
 
+    it('a page cannot make the panel ask for a password or a file in place of a date', async () => {
+      const s = await browsing('/lies?password')
+      const strip = s.page.locator('#web-list')
+      for (const type of ['password', 'file', 'constructor']) {
+        await agent(s, `ade browse "${site.url}/lies?${type}"`)
+        await drawn(s)
+        await s.page.mouse.click(...await at(s, 285, 25))
+        // Nothing tells that nothing comes.
+        await s.page.waitForTimeout(1000)
+        assert.equal(await strip.innerHTML(), '', type)
+        await s.page.mouse.click(...await at(s, 285, 75))
+        await strip.getByLabel('Date', { exact: true }).waitFor()
+        await strip.getByText('Cancel').click()
+        await strip.waitFor({ state: 'hidden' })
+      }
+      return s
+    }),
+
     it('the person copies out of the page', async () => {
       const s = await browsing('/copy')
       // A Chromium without a window asks for this, one with a window does not.
@@ -229,6 +252,18 @@ test('what a page takes and gives', { concurrency: 2 }, async t => {
       await s.page.getByText('The file did not reach the page.').waitFor()
       assert.match((await agent(s, 'ade browse read')).out, /^nothing$/m)
       await question.waitFor()
+      return s
+    }),
+
+    it('a page that wants a whole folder gets nothing, and the person and the agent hear it', async () => {
+      const s = await browsing('/folder')
+      const { out } = await s.agent('ade browse click One')
+      assert.match(out, /^It asks for a whole folder, and that does not work here\.$/m)
+      await s.page.getByText('The page asks for a whole folder. That does not work here.').waitFor()
+      assert.equal(await s.page.locator('#web-question').isVisible(), false)
+      // The other field of the page still works.
+      await agent(s, 'ade browse click Many')
+      await s.page.locator('#web-question').getByText('The page asks for files.').waitFor()
       return s
     }),
 

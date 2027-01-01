@@ -49,7 +49,7 @@ $('past').before(again)
 let open = false
 let onTop = false
 let asked = '' // what is asked now, so that a half-written answer stays
-let listed = '' // the same for the list
+let listed = 'null' // the same for the list
 const drawAgain = () => { again.hidden = !open || onTop }
 
 on('top', head => {
@@ -63,17 +63,20 @@ on('browse', head => {
 
   ask(head)
 
-  const now = JSON.stringify(head.list ?? '')
+  // A page can lie about its field, and then ask here for a password or a file.
+  const known = head.list?.choices || Object.hasOwn(fields, head.list?.type)
+  const opened = known ? head.list : null
+  const now = JSON.stringify(opened)
   if (now === listed) return
   listed = now
-  list.hidden = !head.list
-  if (!head.list) return list.replaceChildren()
+  list.hidden = !opened
+  if (!opened) return list.replaceChildren()
   const cancel = button('Cancel', () => say('choose', { at: null }))
-  if (head.list.type) list.replaceChildren(fieldFor(head.list, cancel))
-  else list.replaceChildren(...head.list.choices.map((name, at) => {
+  if (!opened.choices) list.replaceChildren(fieldFor(opened, cancel))
+  else list.replaceChildren(...opened.choices.map((name, at) => {
     const b = button(name || '–', () => say('choose', { at }))
-    b.disabled = head.list.off[at]
-    b.setAttribute('aria-current', at === head.list.at)
+    b.disabled = opened.off[at]
+    b.setAttribute('aria-current', at === opened.at)
     return b
   }), cancel)
   ;(list.querySelector('[aria-current=true], input') ?? cancel).focus()
@@ -132,7 +135,7 @@ const base64 = file => new Promise((done, fail) => {
 })
 
 on('browse-refused', () => note('Only http and https addresses can be opened, such as example.com.'))
-on('browse-lost', () => note('The file did not reach the page.'))
+on('browse-lost', ({ folder }) => note(folder ? 'The page asks for a whole folder. That does not work here.' : 'The file did not reach the page.'))
 on('browse-copied', async ({ text, cut }) => {
   if (text) {
     try { await navigator.clipboard.writeText(text) } catch { return note('Your browser did not let the page copy this.') }
