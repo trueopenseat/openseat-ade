@@ -7,6 +7,7 @@ import { makeTerminal } from '/terminal.js'
 export const terminal = makeTerminal($('terminal'), null)
 let session = null
 let trying = 0 // the message whose arrival in the terminal is awaited
+let full = false // whether the screen was filled when it was sent
 
 const notice = (text, ...buttons) => {
   $('notice').hidden = !text
@@ -43,20 +44,32 @@ function look(old) {
   const row = (y, end) => buffer.getLine(y)?.translateToString(!end, 0, end) ?? ''
   const cursor = buffer.baseY + buffer.cursorY
   let top = buffer.baseY
+  let end = top + terminal.rows
+  while (end > top && !row(end - 1).trim()) end--
+  // A full screen may not fill a new size yet.
+  const height = buffer.type === 'alternate' ? end - top : terminal.rows
   // Only if they are the same as before: an agent that draws everything anew
-  // writes old messages there, too.
+  // writes old messages there, too. In a terminal that has grown, rows from
+  // before the look have come back; they do not count.
   const from = old?.mark?.line ?? -1
-  if (from >= 0 && old.rows.every((text, y) => from + y >= top || text === row(from + y))) top = Math.min(top, from)
+  if (from >= 0 && from <= cursor && old.rows.every((text, y) => from + y >= top || text === row(from + y))) top = from
+  if (old && top === buffer.baseY) top = Math.max(top, end - old.height)
   const rows = []
   for (let y = top; y < buffer.baseY + terminal.rows; y++) rows.push(row(y))
-  const at = cursor - top
+  const at = Math.max(0, cursor - top)
+  const written = buffer.cursorX ? row(cursor, buffer.cursorX) : ''
   return {
     rows,
+    height,
+    empty: !unframed(written),
     all: bare(rows.join('')),
     near: bare(rows.slice(Math.max(0, at - 8), at + 9).join('')),
-    front: unframed(rows.slice(0, at).join('') + (buffer.cursorX ? row(cursor, buffer.cursorX) : '')),
+    front: unframed(rows.slice(0, at).join('') + written),
   }
 }
+
+/** Whether the screen is drawn down to its end. A line of help may be missing. */
+const filled = now => now.height > terminal.rows - 4
 
 /** How often `end` stands at the end of `text`, one behind the other. */
 function atEnd(text, end) {
@@ -68,10 +81,14 @@ function atEnd(text, end) {
 /** Whether a message has come into the terminal since the look `old`. */
 function arrived(text, old) {
   const now = look(old)
+  // A full screen that is being drawn anew has its cursor at old messages.
+  if (old.full && !filled(now)) return false
   // Surely, if its end, or a sign for pasted text, now stands right before the
   // cursor. A field may show only the last rows of a long message.
-  const end = now.front.match(/\[Pasted[^\]]*\]$/i)?.[0] ?? unframed(text).slice(-10)
-  if (atEnd(now.front, end) > atEnd(old.front, end)) return true
+  const end = now.front.slice(-99).match(/\[Pasted[^\]]*\]$/i)?.[0] ?? unframed(text).slice(-10)
+  // If the field was empty, the same end before it was that of an old message.
+  const was = old.empty && !now.empty ? 0 : atEnd(old.front, end)
+  if (atEnd(now.front, end) > was) return true
   // Some agents have the cursor elsewhere. Then its beginning has to be there
   // once more than before.
   const probe = bare(text).slice(0, 20)
@@ -82,7 +99,8 @@ function arrived(text, old) {
 function say(text) {
   if (session?.state !== 'running') return false
   if (session.chat) return sayInChat(text)
-  notice('')
+  full = filled(look())
+  notice('') // This can change the size, and the agent draws everything anew.
   send({ t: 'message', text, paste: terminal.modes.bracketedPasteMode })
   return true
 }
@@ -91,12 +109,13 @@ function say(text) {
  *  could confirm what the agent has preselected in a question. */
 async function confirmTyped(text, old) {
   const mine = ++trying
-  for (let i = 0; i < 20; i++) {
-    await pause(50)
+  // Once is not enough: the cursor may only pass by at an old message.
+  for (let i = 0, steady = 0; i < 40 || steady; i++) {
+    await pause(25)
     if (mine !== trying) return
-    if (arrived(text, old)) {
-      await pause(100)
-      if (mine === trying) send({ t: 'enter' })
+    steady = arrived(text, old) ? steady + 1 : 0
+    if (steady === 5) {
+      send({ t: 'enter' })
       return
     }
   }
@@ -196,7 +215,7 @@ on('output', (head, body) => { if (!head.term) terminal.take(body, head.past) })
 // The program says this before it types, so all that is written until now is older.
 on('typed', head => terminal.write('', () => {
   const mark = terminal.registerMarker(-terminal.buffer.active.cursorY)
-  confirmTyped(head.text, { ...look(), mark }).finally(() => mark?.dispose())
+  confirmTyped(head.text, { ...look(), full, mark }).finally(() => mark?.dispose())
 }))
 on('open', () => {
   terminal.fit()

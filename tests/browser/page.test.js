@@ -286,7 +286,7 @@ test('all', parallel, async t => {
       await s.sees('CONFIRMED')
     }),
 
-    ...['paste', 'full', 'below'].map(agent => it(`the same message again and again: ${agent}`, async () => {
+    ...['paste', 'full', 'bare', 'below'].map(agent => it(`the same message again and again: ${agent}`, async () => {
       const s = await start({ agent, height: 500 })
       await s.sees(agent === 'paste' ? 'ANSWERS 1' : 'READY')
       const lines = Array.from({ length: 14 }, (_, i) => `${i ? 'and' : 'Look at'} point ${i} of the long plan, and say what is missing there`)
@@ -314,10 +314,36 @@ test('all', parallel, async t => {
       }
       await s.say('ask')
       await s.sees('Do you trust')
+      const refused = async () => {
+        while (!await s.page.getByText('The agent did not take this').isVisible()) {
+          assert.doesNotMatch(await s.screen(), /CONFIRMED/)
+          await s.page.waitForTimeout(20)
+        }
+      }
+      // As when the keyboard of a phone goes away.
       await s.say('ask me')
-      await s.page.getByText('The agent did not take this').waitFor()
-      assert.doesNotMatch(await s.screen(), /CONFIRMED/)
+      await s.page.setViewportSize({ width: 1280, height: 900 })
+      await refused()
+      // The line above the field goes when a message is sent, and comes again.
+      // So the terminal grows, and old messages come back into it.
+      for (let i = 0; i < 3; i++) {
+        await s.say('ask me')
+        await refused()
+      }
     })),
+
+    it('a message arrives though the agent resets the terminal', async () => {
+      const agent = `import os, tty
+tty.setraw(0)
+os.write(1, b"line\\r\\n" * 200 + b"READY")
+while True:
+    data = os.read(0, 9999)
+    os.write(1, b"\\r\\nTAKEN" if data == b"\\r" else b"\\x1bc" + data + b"\\r\\nhelp")`
+      const s = await start({ agent: 'resets', config: `[agent.resets]\ncommand = ["python3", "-c", '''${agent}''']\n` })
+      await s.sees('READY')
+      await s.say('hello')
+      await s.sees('TAKEN')
+    }),
 
     it('an agent without arguments for it gets the introduction once', async () => {
       const s = await start({ agent: 'plain' })
