@@ -15,12 +15,13 @@ use crate::text::fenced;
 use crate::wire::Answer;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use chrome::{Browser, Failed, News, Reply};
+use chrome::{Browser, Failed, News, Reply, Upload};
 use rustix::process::Pid;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::net::Ipv4Addr;
 use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -36,7 +37,7 @@ const NO_WEB: &str = "only http and https addresses can be opened, such as examp
 const NONE: &str = "no browser is open. \"ade browse URL\" opens a page.";
 const CLOSED: &str = "the user has closed the browser. \"ade browse URL\" opens it again.";
 const ENDED: &str = "the browser ended. \"ade browse URL\" starts it again.";
-const TOO_LONG: &str = "this page is too long for that. \"ade browse read\" prints its beginning, and a number finds a control there.";
+const TOO_LONG: &str = "this page is too long to find a name in 25 seconds. Use a number: \"ade browse read\" shows them.";
 const CHANGED: &str = "the page has changed. Use \"ade browse read\".";
 
 pub static MODULE: Module = Module {
@@ -47,7 +48,7 @@ pub static MODULE: Module = Module {
   ade browse click WHAT  press a control: its number, or its exact name
   ade browse type WHAT TEXT  fill in a field, or choose in a list
   ade browse key NAME    press Enter, Tab, Escape, Up, Down, Left or Right
-  ade browse read        what is there now; with --all, all of a long page
+  ade browse read        what is there now; with --all, more of a long page
   ade browse back        go to the page before
   ade browse yes|no      answer a question of the page; yes TEXT, if it asks for a text
   ade browse close       end the browser
@@ -261,9 +262,21 @@ enum Act {
     Text {
         text: String,
     },
-    /// One of the choices of a list, or none.
+    /// One of the choices of a list, what a field shall hold, or none.
     Choose {
         at: Option<u32>,
+        text: Option<String>,
+    },
+    /// What is selected in the page goes to the person's clipboard.
+    Copy {
+        cut: bool,
+    },
+    /// The files that the person has chosen, or none.
+    Files {
+        /// Which question this answers: of which browser, and its number there.
+        start: u64,
+        number: u64,
+        files: Vec<File>,
     },
     Go {
         url: String,
@@ -274,6 +287,13 @@ enum Act {
         text: Option<String>,
     },
     Close,
+}
+
+#[derive(Debug, Deserialize)]
+struct File {
+    name: String,
+    /// In Base64
+    data: String,
 }
 
 struct Browse {
@@ -311,6 +331,7 @@ impl State {
     /// Tells the page all but the picture.
     fn tell(&mut self) {
         let mut head = json!({"t": "browse", "open": self.browser.is_some()});
+        let start = self.browser.as_ref().map(|b| b.start);
         if let Some(tab) = self.browser.as_mut().and_then(Browser::tab) {
             head["url"] = tab.url.as_str().into();
             let question = tab.question.as_ref();
@@ -320,6 +341,11 @@ impl State {
             );
             head["crashed"] = tab.crashed.into();
             head["list"] = tab.list.as_ref().map_or(Value::Null, |(_, l)| l.clone());
+            let upload = tab.upload.as_ref().filter(|u| u.object.is_some());
+            head["upload"] = upload.map_or(
+                Value::Null,
+                |u| json!({"start": start, "number": u.number, "many": u.many}),
+            );
         }
         self.page.tell(head, &[]);
     }
@@ -355,6 +381,13 @@ impl State {
         if let Some(session) = browser.tab().map(|t| t.session.clone()) {
             browser.order(&session, method, params);
         }
+    }
+
+    /// The person's order to an element of the page.
+    fn run(&mut self, object: &str, function: &str, arguments: Value) {
+        let what = json!({"objectId": object, "functionDeclaration": function,
+            "arguments": arguments, "userGesture": true});
+        self.order("Runtime.callFunctionOn", what);
     }
 }
 
@@ -432,6 +465,10 @@ fn why(failed: Failed) -> Answer {
 // These run in the page, and `this` is an element of it.
 
 const CHOICES: &str = r"function () {
+  if (this.tagName === 'INPUT') {
+    const { type, value, min, max, step } = this
+    return { type, value, min, max, step }
+  }
   const names = [...this.options].map(o => o.label.trim())
   return { choices: names, off: [...this.options].map(o => o.disabled), at: this.selectedIndex }
 }";
@@ -442,7 +479,17 @@ const CHOOSE: &str = r"function (at) {
   for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true }))
 }";
 
-/// The list at a place, if one opens there.
+/// Closes the calendar of the browser itself, if one is open.
+const LEAVE: &str = "function () { this.blur() }";
+
+/// What is selected. A password is dots here.
+const SELECTED: &str = r"(() => {
+  let page = document
+  while (page.activeElement?.contentDocument) page = page.activeElement.contentDocument
+  return page.getSelection().toString()
+})()";
+
+/// The list at a place, or the field for a date or a colour, if one opens there.
 const LIST_AT: &str = r"(x, y) => {
   let e = document.elementFromPoint(x, y)
   while (e?.shadowRoot) {
@@ -450,8 +497,11 @@ const LIST_AT: &str = r"(x, y) => {
     if (!inner || inner === e) break
     e = inner
   }
-  e = e?.closest('select')
-  return e && !e.disabled && !e.multiple && e.size < 2 ? e : null
+  e = e?.closest('select, input')
+  if (!e || e.disabled) return null
+  const opens = e.tagName === 'SELECT' ? !e.multiple && e.size < 2
+    : !e.readOnly && /^(date|time|month|week|datetime-local|color)$/.test(e.type)
+  return opens ? e : null
 }";
 
 impl Browse {
@@ -544,6 +594,13 @@ impl Browse {
                 s.tell();
             }
             News::Note(note) => s.note(note),
+            News::Upload(number, node) => {
+                s.note(
+                    "The page asks for a file. Only the user can choose one, in the panel.".into(),
+                );
+                let module = self.clone();
+                tokio::spawn(async move { module.wanted(&session, number, node).await });
+            }
             News::Blind => {
                 let module = self.clone();
                 tokio::spawn(async move {
@@ -653,7 +710,31 @@ impl Browse {
                 );
             }
             Act::Text { text } => s.order("Input.insertText", json!({"text": text})),
-            Act::Choose { at } => self.choose(s, at),
+            Act::Choose { at, text } => self.choose(s, at, text),
+            Act::Copy { cut } => {
+                let module = self.clone();
+                tokio::spawn(async move { module.copy(cut).await });
+            }
+            Act::Files {
+                start,
+                number,
+                files,
+            } => {
+                let browser = s.browser.as_mut().filter(|b| b.start == start);
+                let Some(tab) = browser.and_then(Browser::tab) else {
+                    return;
+                };
+                let session = tab.session.clone();
+                // Another field may have asked while the person was looking.
+                let Some(upload) = tab.upload.take_if(|u| u.number == number) else {
+                    return;
+                };
+                s.tell();
+                if !files.is_empty() {
+                    let module = self.clone();
+                    tokio::spawn(async move { module.give(start, session, upload, files).await });
+                }
+            }
             Act::Go { url } => match address(&url) {
                 Some(url) => s.order("Page.navigate", json!({"url": url})),
                 // The address of the page comes back.
@@ -679,6 +760,71 @@ impl Browse {
         }
     }
 
+    async fn copy(&self, cut: bool) -> Result<(), Answer> {
+        let until = Instant::now() + REACTS;
+        let session = self.session()?;
+        let code = json!({"expression": SELECTED, "returnByValue": true});
+        let found = or_changed(self.call(&session, "Runtime.evaluate", code, until).await)?;
+        let head = json!({"t": "browse-copied", "cut": cut, "text": found["result"]["value"]});
+        self.state.lock().page.tell(head, &[]);
+        Ok(())
+    }
+
+    /// Asks the person for files, once it is sure which field gets them.
+    async fn wanted(&self, session: &str, number: u64, node: Value) -> Result<(), Answer> {
+        let until = Instant::now() + REACTS;
+        let field = self.call(
+            session,
+            "DOM.resolveNode",
+            json!({"backendNodeId": node}),
+            until,
+        );
+        let field = or_changed(field.await)?;
+        let mut s = self.state.lock();
+        let tab = s.browser.as_mut().and_then(Browser::tab);
+        let upload = tab.and_then(|t| t.upload.as_mut());
+        // Another page would have come before the answer.
+        if let Some(upload) = upload.filter(|u| u.number == number) {
+            upload.object = field["object"]["objectId"].as_str().map(String::from);
+            s.tell();
+        }
+        Ok(())
+    }
+
+    /// Gives a field of the page the files that the person has chosen for it.
+    /// They lie in the folder of its profile, and go with it.
+    async fn give(&self, start: u64, session: String, upload: Upload, files: Vec<File>) {
+        let most = if upload.many { files.len() } else { 1 };
+        let folder = format!("browser-{start}/given-{}", upload.number);
+        let folder = self.core.setup.command.with_file_name(folder);
+        let write = move || {
+            let made = |path: &Path| std::fs::DirBuilder::new().mode(0o700).create(path);
+            made(&folder)?;
+            let files = files.into_iter().take(most).enumerate();
+            let paths = files.map(|(i, file)| {
+                // Two of them may have the same name.
+                let folder = folder.join(i.to_string());
+                made(&folder)?;
+                let name = Path::new(&file.name).file_name();
+                let path = folder.join(name.unwrap_or("file".as_ref()));
+                let data = BASE64_STANDARD.decode(file.data);
+                private(&path, &data.map_err(std::io::Error::other)?)?;
+                Ok(path.display().to_string())
+            });
+            paths.collect::<std::io::Result<Vec<_>>>()
+        };
+        let paths = tokio::task::spawn_blocking(write).await;
+        let mut s = self.state.lock();
+        let Ok(Ok(paths)) = paths else {
+            s.page.tell(json!({"t": "browse-lost"}), &[]);
+            return;
+        };
+        if let Some(browser) = s.browser.as_mut().filter(|b| b.start == start) {
+            let what = json!({"files": paths, "objectId": upload.object});
+            browser.order(&session, "DOM.setFileInputFiles", what);
+        }
+    }
+
     /// An opened list is missing in the pictures, so the panel draws it.
     async fn list_at(&self, x: f64, y: f64) -> Result<(), Answer> {
         let until = Instant::now() + REACTS;
@@ -699,21 +845,25 @@ impl Browse {
         Ok(())
     }
 
-    fn choose(&self, s: &mut State, at: Option<u32>) {
+    fn choose(&self, s: &mut State, at: Option<u32>, text: Option<String>) {
         let tab = s.browser.as_mut().and_then(Browser::tab);
-        let Some((list, _)) = tab.and_then(|t| t.list.take()) else {
+        let Some((list, what)) = tab.and_then(|t| t.list.take()) else {
             return;
         };
-        // The list of the browser itself is still open.
-        for how in ["keyDown", "keyUp"] {
-            s.order("Input.dispatchKeyEvent", press(how, "Escape"));
+        if what["type"].is_string() && what["type"] != "color" {
+            // A calendar opens only at its button. Without one, Escape would
+            // close what is around the field.
+            s.run(&list, LEAVE, json!([]));
+        } else {
+            // What the browser itself has opened is still open.
+            for how in ["keyDown", "keyUp"] {
+                s.order("Input.dispatchKeyEvent", press(how, "Escape"));
+            }
         }
         if let Some(at) = at {
-            s.order(
-                "Runtime.callFunctionOn",
-                json!({"objectId": list, "functionDeclaration": CHOOSE,
-                    "arguments": [{"value": at}], "userGesture": true}),
-            );
+            s.run(&list, CHOOSE, json!([{"value": at}]));
+        } else if let Some(text) = text {
+            s.run(&list, agent::FILL, json!([{"value": text}]));
         }
         s.tell();
     }

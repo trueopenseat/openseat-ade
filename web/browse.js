@@ -15,12 +15,17 @@ const bar = make('form', { id: 'browse-bar' }, button('Back', () => say('back'))
 const web = make('canvas', { id: 'web', tabIndex: 0, width: 0, height: 0 })
 web.setAttribute('role', 'application')
 web.setAttribute('aria-label', 'Page in the browser')
-const room = make('div', { id: 'web-room' }, web)
 
 const question = make('form', { id: 'web-question', hidden: true })
 question.setAttribute('role', 'alert')
-const refused = make('small', { id: 'web-refused', hidden: true, textContent: 'Only http and https addresses can be opened, such as example.com.' })
-refused.setAttribute('role', 'status')
+const notice = make('small', { id: 'web-notice', hidden: true })
+notice.setAttribute('role', 'status')
+/** Says something until the person goes on. */
+const note = (text = '') => {
+  notice.textContent = text
+  notice.hidden = !text
+}
+const room = make('div', { id: 'web-room' }, web, notice)
 const list = make('div', { id: 'web-list', hidden: true })
 
 // On a phone nothing else brings up the keyboard.
@@ -31,7 +36,7 @@ const erase = button('⌫', () => press('Backspace', 8))
 erase.setAttribute('aria-label', 'Delete a letter')
 const typing = make('form', { id: 'web-typing' }, text, erase, enter)
 
-addView('browse', 'Browser', make('div', { id: 'browse' }, bar, refused, question, room, list, typing,
+addView('browse', 'Browser', make('div', { id: 'browse' }, bar, question, room, list, typing,
   make('small', { id: 'web-hint', textContent: 'The agent can read what you type here.' })))
 
 const again = button('Browser', () => say('show'))
@@ -44,6 +49,7 @@ $('past').before(again)
 let open = false
 let onTop = false
 let asked = '' // what is asked now, so that a half-written answer stays
+let listed = '' // the same for the list
 const drawAgain = () => { again.hidden = !open || onTop }
 
 on('top', head => {
@@ -57,23 +63,39 @@ on('browse', head => {
 
   ask(head)
 
-  const choices = head.list
-  list.hidden = !choices
-  list.replaceChildren(...!choices ? [] : choices.choices.map((name, at) => {
+  const now = JSON.stringify(head.list ?? '')
+  if (now === listed) return
+  listed = now
+  list.hidden = !head.list
+  if (!head.list) return list.replaceChildren()
+  const cancel = button('Cancel', () => say('choose', { at: null }))
+  if (head.list.type) list.replaceChildren(fieldFor(head.list, cancel))
+  else list.replaceChildren(...head.list.choices.map((name, at) => {
     const b = button(name || '–', () => say('choose', { at }))
-    b.disabled = choices.off[at]
-    b.setAttribute('aria-current', at === choices.at)
+    b.disabled = head.list.off[at]
+    b.setAttribute('aria-current', at === head.list.at)
     return b
-  }), ...!choices ? [] : [button('Cancel', () => say('choose', { at: null }))])
-  if (choices) (list.querySelector('[aria-current=true]') ?? list.lastChild).focus()
+  }), cancel)
+  ;(list.querySelector('[aria-current=true], input') ?? cancel).focus()
 })
 
+const fields = { date: 'Date', time: 'Time', month: 'Month', week: 'Week', 'datetime-local': 'Date and time', color: 'Color' }
+
+/** A field like the one in the page, with the chooser of the person's browser. */
+function fieldFor({ type, value, min, max, step }, cancel) {
+  const field = make('input', { type, min, max, step, value })
+  const form = make('form', {}, make('label', {}, fields[type], field), make('button', { textContent: 'Set' }), cancel)
+  form.onsubmit = e => { e.preventDefault(); say('choose', { text: field.value }) }
+  return form
+}
+
 /** What the page asks, or that it has crashed. */
-function ask({ question: asks, crashed, url }) {
-  const now = JSON.stringify([asks, crashed && url])
+function ask({ question: asks, crashed, url, upload }) {
+  const now = JSON.stringify([asks, crashed && url, upload])
   if (now === asked) return
   asked = now
-  question.hidden = !asks && !crashed
+  question.hidden = !asks && !crashed && !upload
+  question.classList.toggle('stops', !!asks || !!crashed)
   if (crashed) {
     question.onsubmit = e => { e.preventDefault(); say('go', { url }) }
     question.replaceChildren(make('span', { textContent: 'The page has crashed.' }),
@@ -86,11 +108,40 @@ function ask({ question: asks, crashed, url }) {
       ...asks.suggestion == null ? [] : [field],
       make('button', { textContent: asks.choice ? 'Yes' : 'OK' }),
       ...asks.choice ? [button('No', () => say('answer', { yes: false }))] : [])
+  } else if (upload) {
+    const answer = files => say('files', { start: upload.start, number: upload.number, files })
+    const chosen = make('input', { type: 'file', multiple: upload.many, hidden: true })
+    chosen.onchange = async () => {
+      const files = [...chosen.files]
+      chosen.value = ''
+      if (files.reduce((sum, f) => sum + f.size, 0) > 10e6) return note('A page can get at most 10 MB.')
+      note()
+      try { answer(await Promise.all(files.map(async f => ({ name: f.name, data: await base64(f) })))) } catch { note('The file could not be read.') }
+    }
+    question.replaceChildren(make('span', { textContent: upload.many ? 'The page asks for files.' : 'The page asks for a file.' }),
+      chosen, button(upload.many ? 'Choose files' : 'Choose a file', () => chosen.click()), button('No', () => answer([])))
   } else question.replaceChildren()
 }
 
-on('browse-refused', () => { refused.hidden = false })
-address.oninput = () => { refused.hidden = true }
+const base64 = file => new Promise((done, fail) => {
+  const reader = new FileReader()
+  // Before the comma stands what kind of file it is.
+  reader.onload = () => done(reader.result.slice(reader.result.indexOf(',') + 1))
+  reader.onerror = () => fail(reader.error)
+  reader.readAsDataURL(file)
+})
+
+on('browse-refused', () => note('Only http and https addresses can be opened, such as example.com.'))
+on('browse-lost', () => note('The file did not reach the page.'))
+on('browse-copied', async ({ text, cut }) => {
+  if (text) {
+    try { await navigator.clipboard.writeText(text) } catch { return note('Your browser did not let the page copy this.') }
+    note('Copied.')
+  } else note('Nothing is selected in the page.')
+  // Only what is in the clipboard may leave the page.
+  if (cut) press('x', 88, '', 2)
+})
+address.oninput = () => note()
 
 let size = { width: 1, height: 1 } // of the page, in its own pixels
 on('browse-picture', async (head, body) => {
@@ -124,7 +175,7 @@ on('open', tellRoom)
 
 bar.onsubmit = e => {
   e.preventDefault()
-  refused.hidden = true
+  note()
   say('go', { url: address.value })
   web.focus()
 }
@@ -137,8 +188,8 @@ typing.onsubmit = e => {
 }
 text.oninput = () => { enter.textContent = text.value ? 'Type' : 'Enter' }
 
-function press(key, number, letters = '') {
-  for (const down of [true, false]) say('key', { down, key, code: key, number, text: letters, modifiers: 0 })
+function press(key, number, letters = '', modifiers = 0) {
+  for (const down of [true, false]) say('key', { down, key, code: key, number, text: letters, modifiers })
 }
 
 const modifiers = e => e.altKey + 2 * e.ctrlKey + 4 * e.metaKey + 8 * e.shiftKey
@@ -162,6 +213,7 @@ function clicksOf(e) {
 }
 web.onpointerdown = e => {
   e.preventDefault()
+  note()
   web.focus({ preventScroll: true })
   web.setPointerCapture(e.pointerId)
   if (e.pointerType === 'touch') finger = { x: e.clientX, y: e.clientY, from: place(e), scrolls: false }
@@ -211,6 +263,12 @@ const key = down => e => {
   e.preventDefault()
   // AltGr makes letters, and counts as Ctrl and Alt on some systems.
   const letters = e.key.length === 1 && (e.getModifierState('AltGraph') || !e.ctrlKey && !e.metaKey && !e.altKey)
+  if (!letters && !e.altKey && !e.shiftKey && /^[cx]$/i.test(e.key)) {
+    const cut = e.key.toLowerCase() === 'x'
+    if (down && !e.repeat) say('copy', { cut })
+    // This key follows when the text is safe.
+    if (cut) return
+  }
   say('key', {
     down, key: e.key, code: e.code, number: e.keyCode,
     text: letters ? e.key : e.key === 'Enter' ? '\r' : '',
@@ -233,5 +291,6 @@ commands(() => open && [
     if (narrow.matches) tab('panel')
     web.focus()
   }],
+  ['Copy what is selected in the browser', () => say('copy', { cut: false })],
   ['Close the browser', () => say('close')],
 ])

@@ -6,11 +6,14 @@ use crate::text::{one_line, short};
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// So much of a page goes into one answer, unless the agent wants all of it.
+/// So much of a page goes into one answer.
 const LETTERS: usize = 4000;
 const CONTROLS: usize = 200;
 /// So many parts of a page are asked for at once.
 const PARTS: usize = 100;
+/// The same if the agent wants all of it.
+const ALL_LETTERS: usize = 100_000;
+const ALL_PARTS: usize = 500;
 
 /// Something that can be clicked or filled in.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +130,8 @@ pub fn is_read(nodes: &[Value]) -> bool {
 struct Reader<'a> {
     nodes: &'a HashMap<String, Value>,
     missing: Vec<String>,
+    /// The most that may be missing.
+    parts: usize,
     /// So many lines stand before the first gap.
     whole: usize,
     lines: Vec<(String, bool)>,
@@ -137,11 +142,12 @@ struct Reader<'a> {
     controls: Vec<Control>,
 }
 
-/// The page, or its beginning. With `all`, the tree has all that there is.
+/// The page, or its beginning. With `all`, much more of it.
 pub fn read(tree: &Tree, all: bool) -> Text {
     let mut reader = Reader {
         nodes: &tree.nodes,
         missing: vec![],
+        parts: if all { ALL_PARTS } else { PARTS },
         whole: usize::MAX,
         lines: vec![],
         line: String::new(),
@@ -155,20 +161,20 @@ pub fn read(tree: &Tree, all: bool) -> Text {
     let Reader {
         mut lines,
         mut controls,
-        mut missing,
+        missing,
         whole,
         ..
     } = reader;
-    if all {
-        missing.clear();
-    } else {
-        lines.truncate(whole);
-    }
+    lines.truncate(whole);
 
-    let (mut out, mut left, mut known) = (vec![], LETTERS, 0);
+    let (mut left, most) = match all {
+        true => (ALL_LETTERS, usize::MAX),
+        false => (LETTERS, CONTROLS),
+    };
+    let (mut out, mut known) = (vec![], 0);
     for (line, is_control) in lines {
         let long = line.chars().count() + 1;
-        if !all && (long > left || is_control && known == CONTROLS) {
+        if long > left || is_control && known == most {
             if !is_control && left > 1 {
                 out.push(short(&line, left - 2));
             }
@@ -180,7 +186,7 @@ pub fn read(tree: &Tree, all: bool) -> Text {
                 missing: vec![],
             };
         }
-        left = left.saturating_sub(long);
+        left -= long;
         known += usize::from(is_control);
         out.push(line);
     }
@@ -222,7 +228,7 @@ impl<'a> Reader<'a> {
     }
 
     fn walk(&mut self, node: &'a Value, depth: usize) {
-        if depth > DEEP || self.missing.len() >= PARTS {
+        if depth > DEEP || self.missing.len() >= self.parts {
             return;
         }
         if let Some(control) = control(node) {
@@ -481,6 +487,13 @@ mod tests {
         let whole = read(&page(&lines), true);
         assert!(!whole.cut);
         assert_eq!(whole.controls.len(), 300);
+
+        let name = "x".repeat(200);
+        let lines: Vec<_> = (1..=900).map(|i| node(i, "button", &name, &[])).collect();
+        let most = read(&page(&lines), true);
+        assert!(most.cut);
+        assert!(most.text.len() <= ALL_LETTERS && most.text.len() > ALL_LETTERS - 300);
+        assert_eq!(most.text.lines().count(), most.controls.len());
     }
 
     #[test]

@@ -94,7 +94,9 @@ A language is one entry in `src/modules/consoles/lang.rs` and one start file in 
 
 The agent can open a web page in the panel, for example the one you are building. You see it, and can click and type in it too. The page asks you once in a session whether the agent may use a browser.
 
-It needs Chromium or Google Chrome, which you install. It runs without a window, with a new profile that is deleted at the end: none of your sign-ins are in it, and none are kept. It opens only `http` and `https`, and refuses downloads. Choosing a file, copying out of the page and the pop-up choosers for dates and colours do not work; a date can be typed. The agent can read what you type there.
+It needs Chromium or Google Chrome, which you install. It runs without a window, with a new profile that is deleted at the end: none of your sign-ins are in it, and none are kept. It opens only `http` and `https`, and refuses downloads. The agent can read what you type there.
+
+When a page asks for a file, the panel asks you. The page gets only what you choose, at most 10 MB at once; a whole folder cannot be chosen. Ctrl+C or Cmd+C copies what is selected in the page, and so does *Copy what is selected in the browser* in the box of commands. A button of the page that copies by itself does not reach your clipboard. A click on a field for a date, a time or a colour opens the same kind of field in the panel.
 
 Another command for it goes into the configuration file:
 

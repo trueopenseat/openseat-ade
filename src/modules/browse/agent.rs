@@ -3,17 +3,47 @@
 use super::read::{Control, Text, Tree};
 use super::*;
 use crate::text::{one_line, short};
+use std::collections::VecDeque;
 
 /// How long a page may take to be ready.
 const LOADS: Duration = Duration::from_secs(20);
+/// How long a name is looked for.
+const LOOKS: Duration = Duration::from_secs(25);
 /// How long the parts of a page are asked for. Then what is there must do.
 const READS: Duration = Duration::from_secs(15);
 const STARTS: Duration = Duration::from_secs(15);
 /// The agent keeps still for so long after the person did something.
 const IN_USE: Duration = Duration::from_secs(2);
 
+/// A page with at most so many elements is taken in one piece, if it moves too
+/// much for several. The browser needs about a tenth of a second for it.
+const SMALL: u64 = 3000;
+
+/// All that can be a control. Which of them is one, the browser says later.
+const CONTROLS: &str =
+    "a, area, button, input, select, textarea, summary, option, [role], [contenteditable]";
+
+/// Some of them, without those that surely have another name: links and buttons
+/// with nothing but another text. Only letters and digits count here, because
+/// the browser may write the rest in another way.
+const SOME: &str = r"function (from, to, name) {
+  const plain = text => text.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '')
+  // To ask each element for its labels takes very long.
+  const labelled = new Set([...document.querySelectorAll('label')].map(l => l.control))
+  const bare = e => /^(A|BUTTON)$/.test(e.tagName) && !e.children.length && !labelled.has(e)
+    && !e.getAttributeNames().some(a => a === 'title' || a.startsWith('aria-'))
+    && getComputedStyle(e).textTransform === 'none'
+    && ['', '::before', '::after'].every(part => /^(none|normal)$/.test(getComputedStyle(e, part).content))
+  const asked = plain(name)
+  return this.slice(from, to).filter(e => plain(e.textContent) === asked || !bare(e))
+}";
+
+/// So many of them are asked for their names at once. Each question is a task
+/// of its own for the page, which can do something else in between.
+const NAMES: usize = 500;
+
 /// Prepares a field for a text, or enters what cannot be typed.
-const FILL: &str = r"function (text) {
+pub(super) const FILL: &str = r"function (text) {
   if (this.disabled || this.readOnly) return 'fixed'
   if (this.tagName === 'SELECT') return 'list'
   this.focus()
@@ -237,24 +267,6 @@ impl Browse {
         }
     }
 
-    /// An order for which the browser goes through the whole page. A long one
-    /// needs its time.
-    async fn whole(
-        &self,
-        session: &str,
-        method: &str,
-        params: Value,
-        until: Instant,
-    ) -> Result<Vec<Value>, Answer> {
-        let until = until.min(Instant::now() + LOADS);
-        let reply = self.order(session, method, params);
-        let reply = tokio::time::timeout_at(until, reply).await;
-        let reply = reply.map_err(|_| no(TOO_LONG))?;
-        Ok(nodes(or_changed(
-            reply.unwrap_or_else(|_| Err(self.gone())),
-        )?))
-    }
-
     /// Why nobody answers any more.
     fn gone(&self) -> Failed {
         Failed::Stopped(self.state.lock().none().into())
@@ -299,27 +311,88 @@ impl Browse {
         let _one = self.reads.lock().await;
         self.switch(session, true, until).await?;
         let found = self.named(session, what, until).await;
+        let names = json!({"objectGroup": "names"});
+        for (method, params) in [
+            ("DOM.disable", json!({})),
+            ("Runtime.releaseObjectGroup", names),
+        ] {
+            let _ = self.call(session, method, params, until).await;
+        }
         let _ = self.switch(session, false, until).await;
         found
     }
 
-    /// The only control with this name.
+    /// The only control with this name. The browser finds at once what can be
+    /// one, but it needs long for the names. So it is asked for a few at a time.
     async fn named(&self, session: &str, what: &str, until: Instant) -> Result<Control, Answer> {
-        let page = self.call(session, "DOM.getDocument", json!({"depth": 0}), until);
-        let page = or_changed(page.await)?;
-        let which = json!({"backendNodeId": page["root"]["backendNodeId"], "accessibleName": what});
-        let query = self.whole(session, "Accessibility.queryAXTree", which, until);
+        let ends = until.min(Instant::now() + LOOKS);
+        let page = self.root(session, until).await?;
+        let ask = async |method: &str, params| {
+            or_changed(self.call(session, method, params, until).await)
+        };
+        ask("DOM.getDocument", json!({"depth": 0})).await?;
+        let search = json!({"query": CONTROLS, "includeUserAgentShadowDOM": true});
+        let search = ask("DOM.performSearch", search).await?;
+        let count = search["resultCount"].as_u64().unwrap_or(0);
+        let list = json!({"expression": format!("[...document.querySelectorAll('{CONTROLS}')]"),
+            "objectGroup": "names"});
+        let list = ask("Runtime.evaluate", list).await?["result"].take();
+        // The page itself gives its elements much faster than the search does,
+        // but it knows none in closed parts.
+        let closed = list["description"] != format!("Array({count})");
+        let mut elements = vec![];
+        for from in (0..count).step_by(NAMES) {
+            if Instant::now() > ends {
+                return Err(no(TOO_LONG));
+            }
+            let to = count.min(from + NAMES as u64);
+            if closed {
+                let part =
+                    json!({"searchId": search["searchId"], "fromIndex": from, "toIndex": to});
+                let part = ask("DOM.getSearchResults", part).await?;
+                let part = part["nodeIds"].as_array().into_iter().flatten();
+                elements.extend(part.map(|id| json!({"nodeId": id, "fetchRelatives": false})));
+            } else {
+                let part = json!({"objectId": list["objectId"], "functionDeclaration": SOME,
+                    "arguments": [{"value": from}, {"value": to}, {"value": what}]});
+                let part = ask("Runtime.callFunctionOn", part).await?;
+                let part = json!({"objectId": part["result"]["objectId"], "ownProperties": true});
+                let part = ask("Runtime.getProperties", part).await?;
+                let part = part["result"].as_array().into_iter().flatten();
+                let part = part.map(|element| &element["value"]["objectId"]);
+                let part = part.filter(|id| id.is_string());
+                elements.extend(part.map(|id| json!({"objectId": id, "fetchRelatives": false})));
+            }
+        }
+        let mut names = elements
+            .into_iter()
+            .map(|which| self.order(session, "Accessibility.getPartialAXTree", which));
+        // So many are on their way at any time.
+        let mut asked: VecDeque<_> = names.by_ref().take(NAMES).collect();
         let mut found = vec![];
-        for control in query.await?.iter().filter_map(read::control) {
+        while let Some(reply) = asked.pop_front() {
+            if Instant::now() > ends {
+                return Err(no(TOO_LONG));
+            }
+            asked.extend(names.next());
+            let now = match self.wait(reply, until.min(Instant::now() + REACTS)).await {
+                Ok(now) => now,
+                // It has gone in the meantime.
+                Err(Failed::Refused) => continue,
+                Err(failed) => return Err(why(failed)),
+            };
+            let control = read::control(&now["nodes"][0]).filter(|c| c.name == what);
+            let Some(control) = control else { continue };
             let node = json!({"backendNodeId": control.node});
             let above = self.call(session, "Accessibility.getAXNodeAndAncestors", node, until);
-            match above.await {
+            match above.await.map(nodes) {
+                // What stands in a frame has another page above it.
                 Ok(above) => {
-                    if control.name == what && read::is_read(&nodes(above)) {
+                    let top = above.last().map(|n| &n["nodeId"]);
+                    if top == Some(&page["nodeId"]) && read::is_read(&above) {
                         found.push(control);
                     }
                 }
-                // It has gone in the meantime.
                 Err(Failed::Refused) => {}
                 Err(failed) => return Err(why(failed)),
             }
@@ -348,15 +421,28 @@ impl Browse {
         Ok(or_changed(self.wait(root, until).await)?["node"].take())
     }
 
-    /// The beginning of a page, however long the page is.
-    async fn beginning(&self, session: &str, until: Instant) -> Result<(String, Text), Answer> {
+    /// Whether the whole page can be taken in one piece. It stands still for that.
+    async fn is_small(&self, session: &str, until: Instant) -> bool {
+        let count = json!({"expression": "document.getElementsByTagName('*').length"});
+        let count = self.call(session, "Runtime.evaluate", count, until).await;
+        count.is_ok_and(|c| c["result"]["value"].as_u64().is_some_and(|n| n <= SMALL))
+    }
+
+    /// The page as far as it is told, however long it is: title, text, and
+    /// whether parts of it went away meanwhile.
+    async fn pieces(
+        &self,
+        session: &str,
+        all: bool,
+        until: Instant,
+    ) -> Result<(String, Text, bool), Answer> {
         // Some time is left for the last look at it.
         let enough = (until - Duration::from_secs(2)).min(Instant::now() + READS);
         let mut root = self.root(session, until).await?;
         loop {
             let id = root["nodeId"].clone();
             let mut tree = Tree::new(vec![root]);
-            let mut text = read::read(&tree, false);
+            let mut text = read::read(&tree, all);
             let mut torn = false;
             while !text.missing.is_empty() && Instant::now() < enough {
                 let parts = text.missing.into_iter().map(|id| {
@@ -375,20 +461,20 @@ impl Browse {
                         Err(failed) => return Err(why(failed)),
                     }
                 }
-                text = read::read(&tree, false);
+                text = read::read(&tree, all);
             }
-            if torn {
-                // A page that moves so much has to be taken in one piece.
-                let all = self.call(session, "Accessibility.getFullAXTree", json!({}), until);
-                if let Ok(all) = all.await {
-                    tree = Tree::new(nodes(all));
-                    text = read::read(&tree, false);
+            if torn && self.is_small(session, until).await {
+                let whole = self.call(session, "Accessibility.getFullAXTree", json!({}), until);
+                if let Ok(whole) = whole.await {
+                    tree = Tree::new(nodes(whole));
+                    text = read::read(&tree, all);
+                    torn = false;
                 }
             }
             // Another page may have come while this one was read.
             root = self.root(session, until).await?;
             if root["nodeId"] == id {
-                return Ok((tree.title(), text));
+                return Ok((tree.title(), text, torn));
             }
             if Instant::now() > enough {
                 return Err(no(CHANGED));
@@ -544,14 +630,10 @@ impl Browse {
     /// The page as text. From now on the agent knows these numbers.
     pub(super) async fn read(&self, all: bool, until: Instant) -> Result<String, Answer> {
         let session = self.session()?;
-        let (title, read) = if all {
-            let tree = self.whole(&session, "Accessibility.getFullAXTree", json!({}), until);
-            let tree = Tree::new(tree.await?);
-            (tree.title(), read::read(&tree, true))
-        } else {
+        let (title, read, torn) = {
             let _one = self.reads.lock().await;
             self.switch(&session, true, until).await?;
-            let read = self.beginning(&session, until).await;
+            let read = self.pieces(&session, all, until).await;
             let _ = self.switch(&session, false, until).await;
             read?
         };
@@ -562,8 +644,16 @@ impl Browse {
         tab.controls = read.controls;
         let url = short(&tab.url, 500);
         let mut text = fenced(&format!("{title}\n{url}\n{}", read.text));
+        if torn {
+            text += "\nThe page changed while it was read, so something may be missing.";
+        }
         if read.cut {
-            text += "\nThis is not all. \"ade browse read --all\" prints the rest too.";
+            text += match all {
+                true => {
+                    "\nThis is not all: \"--all\" prints at most 100,000 characters, and reads for at most 15 seconds."
+                }
+                false => "\nThis is not all. \"ade browse read --all\" prints more.",
+            };
         }
         Ok(text)
     }

@@ -62,6 +62,16 @@ pub struct Question {
     pub suggestion: Option<String>,
 }
 
+/// A field of the page that waits for files of the person.
+pub struct Upload {
+    /// The person's answer names it, so that no other field gets the files.
+    pub number: u64,
+    /// The field itself, once it is known. Its number would not do: in a page
+    /// that comes meanwhile, another field may have the same one.
+    pub object: Option<String>,
+    pub many: bool,
+}
+
 /// One page. The newest is shown.
 pub struct Tab {
     pub session: String,
@@ -72,8 +82,10 @@ pub struct Tab {
     pub crashed: bool,
     /// What the agent knows by its number.
     pub controls: Vec<Control>,
-    /// An opened list, which waits for the person's choice.
+    /// An opened list, or a field for a date or a colour, which waits for the
+    /// person's choice.
     pub list: Option<(String, Value)>,
+    pub upload: Option<Upload>,
     pub changed: Instant,
     loading: BTreeSet<String>,
     requests: BTreeMap<String, Instant>,
@@ -96,6 +108,9 @@ pub enum News {
     Picture(Value),
     /// For the agent.
     Note(String),
+    /// The page wants files: which `Upload` it is, and the number of the
+    /// browser for the field.
+    Upload(u64, Value),
     /// No pictures come, because the page is on its way to another address.
     Blind,
     /// The last page has closed itself.
@@ -112,6 +127,7 @@ pub struct Browser {
     /// The page whose pictures come, and the number of the order for it.
     cast: Option<(String, u64)>,
     size: (u32, u32),
+    uploads: u64,
 }
 
 /// Starts it. The last value waits for the end, and gives the reason that the
@@ -181,6 +197,7 @@ pub fn start(
         tabs: vec![],
         cast: None,
         size,
+        uploads: 0,
     };
     browser.order(
         "",
@@ -327,6 +344,8 @@ impl Browser {
         for method in ["Page.enable", "Network.enable"] {
             self.order(&session, method, json!({}));
         }
+        let files = "Page.setInterceptFileChooserDialog";
+        self.order(&session, files, json!({"enabled": true}));
         self.order(&session, "Runtime.runIfWaitingForDebugger", json!({}));
         self.tabs.push(Tab {
             session,
@@ -336,6 +355,7 @@ impl Browser {
             crashed: false,
             controls: vec![],
             list: None,
+            upload: None,
             changed: Instant::now(),
             loading: BTreeSet::new(),
             requests: BTreeMap::new(),
@@ -401,6 +421,7 @@ impl Browser {
                     tab.crashed = true;
                     tab.question = None;
                     tab.list = None;
+                    tab.upload = None;
                     tab.controls.clear();
                     tab.loading.clear();
                     tab.requests.clear();
@@ -420,6 +441,19 @@ impl Browser {
                 }
             }
             "Page.javascriptDialogOpening" => return self.asks(session, params),
+            // Without a field, nothing could take the files.
+            "Page.fileChooserOpened" if params["backendNodeId"].is_i64() => {
+                self.uploads += 1;
+                let number = self.uploads;
+                if let Some(tab) = self.of(session) {
+                    tab.upload = Some(Upload {
+                        number,
+                        object: None,
+                        many: params["mode"] == "selectMultiple",
+                    });
+                    return News::Upload(number, params["backendNodeId"].clone());
+                }
+            }
             _ => return self.moves(session, &message),
         }
         News::None
@@ -462,6 +496,7 @@ impl Browser {
                 tab.crashed = false;
                 tab.controls.clear();
                 tab.list = None;
+                tab.upload = None;
                 tab.url = text(&params["frame"]["url"]);
                 tab.changed = Instant::now();
                 return News::Changed;

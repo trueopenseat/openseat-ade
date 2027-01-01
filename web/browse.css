@@ -2,17 +2,22 @@
 #browse-bar, #web-typing { display: flex; gap: 6px; padding: 7px 10px }
 #browse-bar { border-bottom: 1px solid var(--line) }
 #address, #web-text, #web-question input { flex: 1; min-width: 0 }
-#web-room { flex: 1; min-height: 0; overflow: hidden; background: var(--raised) }
+#web-room { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--raised) }
 /* Above the keyboard of a phone the old picture stays, until a new one comes. */
 #web { display: block; touch-action: none; outline-offset: -2px }
 #web-question { padding: 10px 14px; background: var(--ask); border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
 #web-question span { overflow-wrap: anywhere; max-height: 30dvh; overflow: auto }
 /* Nothing can be typed into the page while it asks. */
-#web-question:not([hidden]) ~ :is(#web-typing, #web-hint) { display: none }
-#web-refused { padding: 6px 14px; background: var(--ask) }
+#web-question.stops:not([hidden]) ~ :is(#web-typing, #web-hint) { display: none }
+/* Over the page, because nothing may move while the person clicks there. */
+#web-notice { position: absolute; inset: 0 auto auto 0; padding: 6px 14px; background: var(--ask); pointer-events: none }
 #web-list { position: absolute; inset: auto 0 0; max-height: 70%; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 10px; background: var(--ground); border-top: 1px solid var(--edge) }
 #web-list button { text-align: left; flex: none }
 #web-list [aria-current=true] { font-weight: 700; border-color: var(--act) }
+#web-list form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end }
+#web-list label { flex: 1; display: grid; gap: 4px }
+#web-list input { min-width: 0 }
+#web-list input[type=color] { width: 100%; height: var(--control); padding: 3px }
 #web-typing { display: none; border-top: 1px solid var(--line) }
 #web-hint { padding: 4px 10px; color: var(--soft); border-top: 1px solid var(--line) }
 @media (pointer: coarse) { #web-typing { display: flex } }
