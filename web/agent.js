@@ -70,7 +70,7 @@ function arrived(text, old) {
   const now = look(old)
   // Surely, if its end, or a sign for pasted text, now stands right before the
   // cursor. A field may show only the last rows of a long message.
-  const end = now.front.match(/\[Pasted[^\]]*\]$/i)?.[0] ?? unframed(text).slice(-20)
+  const end = now.front.match(/\[Pasted[^\]]*\]$/i)?.[0] ?? unframed(text).slice(-10)
   if (atEnd(now.front, end) > atEnd(old.front, end)) return true
   // Some agents have the cursor elsewhere. Then its beginning has to be there
   // once more than before.
