@@ -38,6 +38,9 @@ const pages = {
     <input type=file aria-label=One><input type=file aria-label=Many multiple><p id=p>nothing</p>
     <script>onchange = async e => { p.textContent = 'got ' + (await Promise.all([...e.target.files].map(async f => f.name + ' ' + await f.text()))).join(' and ') }</script>`,
 }
+pages['/framed'] = `<title>Framed</title><style>body{margin:0}iframe{display:block;width:400px;height:200px;border:0}</style>
+  <iframe src="/upload"></iframe><button onclick="frames[0].location = '/upload?again'">Again</button><p id=q></p>
+  <script>setInterval(() => { q.textContent = frames[0].document.getElementById('p')?.textContent }, 50)</script>`
 before(() => serve(pages))
 after(() => site.close())
 
@@ -77,6 +80,9 @@ test('what a page takes and gives', { concurrency: 2 }, async t => {
 
     it('a page that takes too long to look through says so', async () => {
       const s = await browsing('/busy')
+      const all = await s.agent('ade browse read --all')
+      assert.match(all.out, /^This is not all: "--all" prints at most/m)
+      assert.equal(all.code, 0)
       const { out, code } = await s.agent('ade browse click "Press 5999"')
       assert.deepEqual([out, code], ['ade: this page is too long to find a name in 25 seconds. Use a number: "ade browse read" shows them.\n', 1])
       return s
@@ -220,9 +226,29 @@ test('what a page takes and gives', { concurrency: 2 }, async t => {
       await s.agent('ade browse click One')
       await question.waitFor()
       await old.setFiles(file('secret', 'for the first page'))
-      await s.page.waitForTimeout(500)
+      await s.page.getByText('The file did not reach the page.').waitFor()
       assert.match((await agent(s, 'ade browse read')).out, /^nothing$/m)
       await question.waitFor()
+      return s
+    }),
+
+    it('a field in a frame that has gone gets no file, and the person hears it', async () => {
+      const s = await browsing('/framed')
+      await drawn(s)
+      const choose = async () => {
+        const opens = s.page.waitForEvent('filechooser')
+        await s.page.mouse.click(...await at(s, 50, 10))
+        await s.page.locator('#web-question').getByRole('button', { name: 'Choose a file' }).click()
+        return opens
+      }
+      const file = { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('mine') }
+      const old = await choose()
+      await agent(s, 'ade browse click Again')
+      await old.setFiles(file)
+      await s.page.getByText('The file did not reach the page.').waitFor()
+      assert.match((await s.agent('ade browse read')).out, /^nothing$/m)
+      await (await choose()).setFiles(file)
+      await until(async () => /^got a\.txt mine$/m.test((await s.agent('ade browse read')).out), 'the new field takes it')
       return s
     }),
   ])

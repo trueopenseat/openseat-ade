@@ -383,6 +383,11 @@ impl State {
         }
     }
 
+    /// Tells the person that no field took the files.
+    fn lost(&self) {
+        self.page.tell(json!({"t": "browse-lost"}), &[]);
+    }
+
     /// The person's order to an element of the page.
     fn run(&mut self, object: &str, function: &str, arguments: Value) {
         let what = json!({"objectId": object, "functionDeclaration": function,
@@ -721,18 +726,22 @@ impl Browse {
                 files,
             } => {
                 let browser = s.browser.as_mut().filter(|b| b.start == start);
-                let Some(tab) = browser.and_then(Browser::tab) else {
-                    return;
-                };
-                let session = tab.session.clone();
+                let tab = browser.and_then(Browser::tab);
                 // Another field may have asked while the person was looking.
-                let Some(upload) = tab.upload.take_if(|u| u.number == number) else {
-                    return;
-                };
-                s.tell();
-                if !files.is_empty() {
-                    let module = self.clone();
-                    tokio::spawn(async move { module.give(start, session, upload, files).await });
+                let asked = tab.and_then(|tab| {
+                    let upload = tab.upload.take_if(|u| u.number == number)?;
+                    Some((tab.session.clone(), upload))
+                });
+                match asked {
+                    Some((session, upload)) => {
+                        s.tell();
+                        if !files.is_empty() {
+                            let give = self.clone().give(start, session, upload, files);
+                            tokio::spawn(give);
+                        }
+                    }
+                    None if !files.is_empty() => s.lost(),
+                    None => {}
                 }
             }
             Act::Go { url } => match address(&url) {
@@ -793,7 +802,7 @@ impl Browse {
 
     /// Gives a field of the page the files that the person has chosen for it.
     /// They lie in the folder of its profile, and go with it.
-    async fn give(&self, start: u64, session: String, upload: Upload, files: Vec<File>) {
+    async fn give(self: Arc<Self>, start: u64, session: String, upload: Upload, files: Vec<File>) {
         let most = if upload.many { files.len() } else { 1 };
         let folder = format!("browser-{start}/given-{}", upload.number);
         let folder = self.core.setup.command.with_file_name(folder);
@@ -813,15 +822,15 @@ impl Browse {
             });
             paths.collect::<std::io::Result<Vec<_>>>()
         };
-        let paths = tokio::task::spawn_blocking(write).await;
-        let mut s = self.state.lock();
-        let Ok(Ok(paths)) = paths else {
-            s.page.tell(json!({"t": "browse-lost"}), &[]);
-            return;
-        };
-        if let Some(browser) = s.browser.as_mut().filter(|b| b.start == start) {
+        let given = async {
+            let paths = tokio::task::spawn_blocking(write).await.ok()?.ok()?;
             let what = json!({"files": paths, "objectId": upload.object});
-            browser.order(&session, "DOM.setFileInputFiles", what);
+            let until = Instant::now() + REACTS;
+            let reply = self.call(&session, "DOM.setFileInputFiles", what, until);
+            reply.await.ok()
+        };
+        if given.await.is_none() {
+            self.state.lock().lost();
         }
     }
 
