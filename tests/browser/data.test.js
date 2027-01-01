@@ -120,6 +120,8 @@ test('data', { concurrency: 3 }, async t => {
         'empty at first': `onload = () => { document.open(); ask().then(() => { document.write('<p id=new>written anew<p id=more>more</p>'); document.close() }) }`,
         'twice': `onload = () => { ${anew}; ${anew}; ask() }`,
         'with an open question': `onload = () => { ask(); ${anew} }`,
+        // The answer to the question before must not count for the page after.
+        'when its data has come': `onload = () => ade.data('a.bin').then(() => { ${anew}; ask() })`,
       })) {
         s.file('p.html', `<!doctype html><body><p>old<script>${SAY}
           const ask = async () => { const b = whole(await ade.data('a.bin')); return ade.data('b.bin').catch(() => setTimeout(() => say(b))) }

@@ -158,9 +158,11 @@ const drawers = {
         // Of several pages in a text, only the first is heard.
         while (frame === htmlFrame()) {
           const before = asks
+          const n = ++question
           await new Promise(heard => {
-            reported = heard
-            frame.contentWindow.postMessage('report', '*')
+            // An older answer can still be on its way, as when the page has loaded again.
+            reported = answer => answer === n && heard()
+            frame.contentWindow.postMessage({ t: 'report', n }, '*')
           })
           // The report comes after all that the page has asked for, so a missing name is known by now.
           if (asks === before) break
@@ -311,7 +313,7 @@ function reporter() {
     parent.postMessage({ t: 'find' }, '*')
   }
   const report = e => {
-    if (e.source === parent && e.data === 'report') parent.postMessage({ t: 'state', answer: true, ...read() }, '*')
+    if (e.source === parent && e.data?.t === 'report') parent.postMessage({ t: 'state', answer: e.data.n, ...read() }, '*')
   }
   const listen = () => {
     addEventListener('scroll', changed, true)
@@ -371,6 +373,7 @@ globalThis.stateChanged = own => tell(own)
 
 let asked = false
 let reported = null // the page of an HTML item has answered
+let question = 0 // the number of the last question for a report
 let asks = 0
 
 /** Messages `t` from the page of an HTML item, and the window that sent them. It can send anything. */
@@ -385,7 +388,7 @@ const fromInside = {
       column: String(s.column ?? '').slice(0, 5000),
     }
     // What it tells by itself can be older than our question.
-    if (s.answer) reported?.()
+    reported?.(s.answer)
     tell(read(), asked)
     asked = false
   },
@@ -406,7 +409,7 @@ const fromPage = {
     const frame = htmlFrame()
     if (!frame) return tell(read(), true)
     asked = true
-    frame.contentWindow.postMessage('report', '*')
+    frame.contentWindow.postMessage({ t: 'report' }, '*')
     // A page may have stopped our script.
     setTimeout(() => { if (asked) { asked = false; tell(read(), true) } }, 800)
   },
