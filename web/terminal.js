@@ -4,7 +4,15 @@ import { send } from '/page.js'
 
 /** `name` is null for the agent. */
 export function makeTerminal(box, name) {
-  const t = new Terminal({ fontSize: 13, scrollback: 10000, theme: { background: '#14181f' } })
+  // The terminal's own way opens an empty tab and sends it on afterwards, and
+  // some browsers leave it empty. A link can say another address than it opens,
+  // so the pointer shows the true one. Only http and https get here.
+  const linkHandler = {
+    activate: (_, to) => window.open(to, '_blank', 'noopener,noreferrer'),
+    hover: (_, to) => { t.element.title = to },
+    leave: () => t.element.removeAttribute('title'),
+  }
+  const t = new Terminal({ fontSize: 13, scrollback: 10000, theme: { background: '#14181f' }, linkHandler })
   const term = name ? { term: name } : {}
   t.open(box)
   t.quiet = 0 // while old output is written, the terminal must not answer it

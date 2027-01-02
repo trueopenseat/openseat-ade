@@ -29,6 +29,37 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 test('all', parallel, async t => {
   const it = (name, run, skip = false) => t.test(name, { timeout: 90000, skip }, run)
   await Promise.all([
+    it('a link in the terminal opens its page at once', async () => {
+      const far = http.createServer((_, a) => a.writeHead(200, { 'content-type': 'text/html' }).end('<title>Far</title>')).listen(0, '127.0.0.1')
+      await new Promise(done => far.once('listening', done))
+      try {
+        const s = await start()
+        const to = `http://127.0.0.1:${far.address().port}/there?a=1`
+        // An empty tab that is sent on in a second step stays empty in some browsers.
+        await s.page.evaluate(() => {
+          const open = window.open
+          window.opened = []
+          window.open = (...args) => { window.opened.push(args[0]); return open.apply(window, args) }
+        })
+        const asked = []
+        s.page.on('dialog', d => { asked.push(d.message()); d.accept() })
+        await s.say(`!printf '\\033]8;;${to}\\033\\\\LINK-HERE\\033]8;;\\033\\\\\\n'`)
+        await s.sees(/^LINK-HERE$/m)
+        const at = await s.page.evaluate(() => {
+          const row = [...document.querySelectorAll('.xterm-rows > div')].find(r => r.textContent.trim() === 'LINK-HERE')
+          const { left, top, height } = row.getBoundingClientRect()
+          return { x: left + 20, y: top + height / 2 }
+        })
+        await s.page.mouse.move(at.x, at.y)
+        await s.page.locator('.xterm[title]').waitFor()
+        assert.equal(await s.page.locator('.xterm[title]').getAttribute('title'), to)
+        const [tab] = await Promise.all([s.context.waitForEvent('page'), s.page.mouse.click(at.x, at.y)])
+        await tab.waitForURL(to)
+        assert.equal(await tab.evaluate(() => window.opener), null)
+        assert.deepEqual(await s.page.evaluate(() => window.opened), [to])
+        assert.deepEqual(asked, [])
+      } finally { far.close() }
+    }),
     it('a conversation, items, look and give', async () => {
       const s = await start()
       await s.sees('INTRO True')
