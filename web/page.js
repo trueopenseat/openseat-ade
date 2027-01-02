@@ -1,6 +1,21 @@
 // What all scripts of the page build on: the connection and its messages,
 // tabs, commands, and the questions to the person.
 
+/** Puts text into the clipboard, and tells whether that went well. */
+export async function copy(text) {
+  // Without https, as in a local network, a browser has only the old way.
+  if (navigator.clipboard) return navigator.clipboard.writeText(text).then(() => true, () => false)
+  const before = document.activeElement
+  const field = make('textarea', { value: text, className: 'spoken', readOnly: true })
+  document.body.append(field)
+  field.focus({ preventScroll: true })
+  field.select()
+  const went = document.execCommand('copy')
+  field.remove()
+  before?.focus({ preventScroll: true })
+  return went
+}
+
 export const $ = id => document.getElementById(id)
 export const make = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props)

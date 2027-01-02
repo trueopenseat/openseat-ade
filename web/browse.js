@@ -1,7 +1,7 @@
 // The browser that the person and the agent share: pictures of its page in the
 // panel, and what the person clicks and types there.
 
-import { $, button, commands, make, narrow, on, send, tab } from '/page.js'
+import { $, button, commands, copy, make, narrow, on, send, tab } from '/page.js'
 import { addView } from '/panel.js'
 
 const say = (what, more) => send({ t: 'browse', do: what, ...more })
@@ -138,7 +138,7 @@ on('browse-refused', () => note('Only http and https addresses can be opened, su
 on('browse-lost', ({ folder }) => note(folder ? 'The page asks for a whole folder. That does not work here.' : 'The file did not reach the page.'))
 on('browse-copied', async ({ text, cut }) => {
   if (text) {
-    try { await navigator.clipboard.writeText(text) } catch { return note('Your browser did not let the page copy this.') }
+    if (!await copy(text)) return note('Your browser did not let the page copy this.')
     note('Copied.')
   } else note('Nothing is selected in the page.')
   // Only what is in the clipboard may leave the page.

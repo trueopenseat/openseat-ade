@@ -60,6 +60,8 @@ Open the address it prints and choose your agent. Then talk to it as always, and
 
 Ctrl-C ends the program and the agent.
 
+What you select in a terminal is copied at once. With an agent that takes the mouse, such as Claude Code, the agent does the selecting; hold Shift to select by yourself (not on a Mac). On a touch screen, one finger scrolls.
+
 ### Find things again
 
 **Ctrl+Shift+P** (Cmd+Shift+P, or F1) opens a box that finds commands, and everything the agent has shown or given you in this folder, by name. *History* opens it without the commands. This also covers earlier sessions.

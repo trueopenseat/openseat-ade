@@ -1,6 +1,6 @@
 // A terminal that shows a program on the other side.
 
-import { send } from '/page.js'
+import { copy, make, send } from '/page.js'
 
 /** `name` is null for the agent. */
 export function makeTerminal(box, name) {
@@ -37,5 +37,59 @@ export function makeTerminal(box, name) {
     t.write(body, () => t.quiet--)
   }
   new ResizeObserver(() => t.fit()).observe(box)
+  copies(t, box)
+  scrollsByFinger(t, box)
   return t
+}
+
+/** What the person selects is copied. An agent that takes the mouse selects by
+ *  itself and hands the text over (OSC 52). */
+function copies(t, box) {
+  const told = make('span', { className: 'copied', textContent: 'Copied', hidden: true })
+  told.setAttribute('role', 'status')
+  box.append(told)
+  let hide
+  const take = async text => {
+    if (!text || !await copy(text)) return
+    told.hidden = false
+    clearTimeout(hide)
+    hide = setTimeout(() => { told.hidden = true }, 1200)
+  }
+  let pressed = false
+  box.addEventListener('mousedown', () => { pressed = true }, true)
+  // The button can come up outside. The terminal hears it first.
+  addEventListener('mouseup', () => {
+    if (pressed) setTimeout(() => take(t.getSelection()))
+    pressed = false
+  })
+  t.parser.registerOscHandler(52, data => {
+    const text = data.slice(data.indexOf(';') + 1)
+    // Only right after the person did something here, so that no output fills
+    // the clipboard by itself. What is in it is never told.
+    if (t.quiet || !navigator.userActivation?.isActive || text === '?') return true
+    try { take(new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0)))) } catch { /* not base64 */ }
+    return true
+  })
+}
+
+/** The terminal does not scroll by a finger. An agent that has the whole screen
+ *  or the mouse scrolls by itself, and hears of it through the wheel. */
+function scrollsByFinger(t, box) {
+  let last = null // where the finger was at the last row
+  box.addEventListener('touchstart', e => { last = e.touches.length === 1 ? e.touches[0].clientY : null }, { passive: true })
+  box.addEventListener('touchmove', e => {
+    if (last === null) return
+    e.preventDefault()
+    const { clientX, clientY } = e.touches[0]
+    const screen = box.querySelector('.xterm-screen')
+    const row = screen.offsetHeight / t.rows
+    const own = t.buffer.active.type === 'normal' && t.modes.mouseTrackingMode === 'none'
+    for (; Math.abs(clientY - last) >= row; last += Math.sign(clientY - last) * row) {
+      const deltaY = Math.sign(last - clientY)
+      if (own) t.scrollLines(deltaY)
+      else screen.dispatchEvent(new WheelEvent('wheel', {
+        deltaY, deltaMode: WheelEvent.DOM_DELTA_LINE, clientX, clientY, bubbles: true, cancelable: true,
+      }))
+    }
+  }, { passive: false })
 }
